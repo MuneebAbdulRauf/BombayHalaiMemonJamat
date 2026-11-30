@@ -158,6 +158,12 @@ a { color: inherit; text-decoration: none; }
 .tree-summary strong { font: 600 13px Georgia, serif; }
 .tree-summary small { margin-top: 4px; color: var(--muted); font-size: 10px; }
 .tree-summary__count { margin-left: auto; color: #6b7b90; font-size: 10px; white-space: nowrap; }
+.family-navigation { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.family-navigation__group { min-width: 0; padding: 13px; border: 1px solid #e4eaf2; border-radius: 8px; background: #fff; }
+.family-navigation__group h2 { margin: 0 0 10px; color: #526177; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.family-navigation__items { display: grid; gap: 8px; }
+.family-navigation__items .member-card { width: 100%; max-width: none; }
+.family-navigation__empty { margin: 0; color: #8793a1; font-size: 10px; }
 .generations { min-height: 300px; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 27px 16px 31px; overflow-x: auto; border: 1px solid #e4eaf2; border-radius: 10px; background: radial-gradient(ellipse at center, #fff 0%, #fbfcff 78%); }
 .generation { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 9px; position: relative; }
 .generation:not(:last-child)::after { content: ""; width: 1px; height: 18px; position: absolute; top: calc(100% + 1px); background: #d8e2ed; }

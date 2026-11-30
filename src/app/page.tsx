@@ -104,6 +104,32 @@ function getGenerations(center: Member, members: Member[], relationships: Relati
   return [...ancestors, sameGeneration, ...descendants];
 }
 
+function getImmediateFamily(center: Member, members: Member[], relationships: Relationship[]) {
+  const parentIds = new Set(
+    relationships
+      .filter((relationship) => relationship.child_member_id === center.id)
+      .map((relationship) => relationship.parent_member_id),
+  );
+  const childIds = new Set(
+    relationships
+      .filter((relationship) => relationship.parent_member_id === center.id)
+      .map((relationship) => relationship.child_member_id),
+  );
+
+  return {
+    parents: members.filter((member) => parentIds.has(member.id)),
+    siblings: members.filter((member) =>
+      member.id !== center.id &&
+      relationships.some(
+        (relationship) =>
+          relationship.child_member_id === member.id &&
+          parentIds.has(relationship.parent_member_id),
+      ),
+    ),
+    children: members.filter((member) => childIds.has(member.id)),
+  };
+}
+
 function MemberCard({ member, selected, selectedLabel, onSelect }: { member: Member; selected: boolean; selectedLabel: string; onSelect: () => void }) {
   const initials = `${member.given_name.charAt(0)}${member.family_name.charAt(0)}`.toUpperCase();
   return (
@@ -274,6 +300,7 @@ export default function Home() {
 
   const center = members.find((member) => member.id === centerId);
   const generations = center ? getGenerations(center, members, relationships) : [];
+  const immediateFamily = center ? getImmediateFamily(center, members, relationships) : null;
   const shownGenerations = generations.map((generation) =>
     generation.filter((member) =>
       `${member.given_name} ${member.family_name} ${member.member_number}`.toLowerCase().includes(search.toLowerCase()),
@@ -571,6 +598,34 @@ export default function Home() {
                       <span><strong>{center.given_name} {center.family_name}</strong><small>Viewing from registration {center.member_number}. Select any person to explore their branch.</small></span>
                       <span className="tree-summary__count">{members.length} {members.length === 1 ? "member" : "members"}</span>
                     </div>
+                    {immediateFamily && (
+                      <section className="family-navigation" aria-label="Navigate immediate family">
+                        {([
+                          ["Parents", immediateFamily.parents],
+                          ["Siblings", immediateFamily.siblings],
+                          ["Children", immediateFamily.children],
+                        ] as const).map(([label, relatives]) => (
+                          <div className="family-navigation__group" key={label}>
+                            <h2>{label}</h2>
+                            {relatives.length ? (
+                              <div className="family-navigation__items">
+                                {relatives.map((member) => (
+                                  <MemberCard
+                                    key={member.id}
+                                    member={member}
+                                    selected={false}
+                                    selectedLabel=""
+                                    onSelect={() => setCenterId(member.id)}
+                                  />
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="family-navigation__empty">No linked {label.toLowerCase()}.</p>
+                            )}
+                          </div>
+                        ))}
+                      </section>
+                    )}
                     {members.length > 1 ? (
                       <div className={`generations generations--${treeStyle}`}>
                         {shownGenerations.map((generation, index) => generation.length > 0 && (
