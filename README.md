@@ -17,7 +17,7 @@ Set `NEXT_PUBLIC_DEMO_MODE=true` to let users enter a sample membership number w
 
 ## Connect Supabase
 
-1. Enable phone/password authentication in Supabase. In **Authentication → Users**, create an Auth user for each approved member using their verified primary phone number and a unique temporary password. Do not reuse a shared password; deliver each temporary password privately. Administrators must also have an Auth user and a row in `jamat_admins`.
+1. Enable phone/password authentication in Supabase. Members sign in with their registration number and password; the portal resolves the number to the member's primary phone in `member_contacts` before authenticating. In **Authentication → Users**, create an Auth user for each approved member using that exact verified primary phone number and a unique temporary password. Do not reuse a shared password; deliver each temporary password privately. Administrators must also have an Auth user and a row in `jamat_admins`.
 2. Run `supabase/migrations/20261126102000_membership_foundation.sql`, then `supabase/migrations/20261126105000_password_authentication.sql`, in that order, using the Supabase SQL Editor.
 3. Add a `.env.local` file:
 

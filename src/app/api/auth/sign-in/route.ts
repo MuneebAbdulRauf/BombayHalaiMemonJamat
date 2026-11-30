@@ -1,17 +1,19 @@
+import { createServerClient } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 
-const invalidMemberNumber = () =>
+const invalidCredentials = () =>
   NextResponse.json(
-    { error: "The registration number was not found." },
+    { error: "The registration number or password is incorrect. Contact the administrator if you need a temporary password." },
     { status: 401 },
   );
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  if (!url || !serviceRoleKey) {
+  if (!url || !publishableKey || !serviceRoleKey) {
     return NextResponse.json(
       { error: "Member access is not configured yet. Please contact the Jamat administrator." },
       { status: 503 },
@@ -19,23 +21,34 @@ export async function POST(request: Request) {
   }
 
   let memberNumber: string;
+  let password: string;
   try {
     const body: unknown = await request.json();
     if (
       typeof body !== "object" ||
       body === null ||
- !("memberNumber" in body) ||
-      typeof body.memberNumber !== "string"
+      !("memberNumber" in body) ||
+      typeof body.memberNumber !== "string" ||
+      !("password" in body) ||
+      typeof body.password !== "string"
     ) {
-      return invalidMemberNumber();
+      return invalidCredentials();
     }
     memberNumber = body.memberNumber.trim().toUpperCase();
+    password = body.password;
   } catch {
-    return invalidMemberNumber();
+    return invalidCredentials();
   }
 
-  if (!memberNumber || memberNumber.length > 40) {
-    return invalidMemberNumber();
+  if (
+    !memberNumber ||
+    memberNumber.length > 40 ||
+    memberNumber.includes("%") ||
+    memberNumber.includes("_") ||
+    !password ||
+    password.length > 128
+  ) {
+    return invalidCredentials();
   }
 
   const adminClient = createClient(url, serviceRoleKey, {
@@ -44,36 +57,57 @@ export async function POST(request: Request) {
 
   const { data: member, error: memberError } = await adminClient
     .from("members")
-    .select("*")
+    .select("id")
     .ilike("member_number", memberNumber)
     .maybeSingle();
 
   if (memberError) {
     console.error("Could not check the requested member number", memberError.message);
     return NextResponse.json(
-      { error: "Unable to open the portal right now. Please try again." },
+      { error: "Unable to sign in right now. Please try again." },
       { status: 500 },
     );
   }
-  if (!member) return invalidMemberNumber();
+  if (!member) return invalidCredentials();
 
-  const [membersResult, relationshipsResult, postsResult] = await Promise.all([
-    adminClient.from("members").select("*").order("family_name"),
-    adminClient.from("family_relationships").select("parent_member_id, child_member_id, relationship_type"),
-    adminClient.from("community_posts").select("id, title, body, category, created_at").eq("published", true).order("created_at", { ascending: false }),
-  ]);
+  const { data: contact, error: contactError } = await adminClient
+    .from("member_contacts")
+    .select("phone_e164")
+    .eq("member_id", member.id)
+    .eq("is_primary", true)
+    .maybeSingle();
 
-  if (membersResult.error || relationshipsResult.error || postsResult.error) {
+  if (contactError) {
+    console.error("Could not find the primary member contact", contactError.message);
     return NextResponse.json(
-      { error: "Unable to load the member portal right now. Please try again." },
+      { error: "Unable to sign in right now. Please try again." },
       { status: 500 },
     );
   }
+  if (!contact) return invalidCredentials();
 
-  return NextResponse.json({
-    member,
-    members: membersResult.data ?? [],
-    relationships: relationshipsResult.data ?? [],
-    posts: postsResult.data ?? [],
+  const response = NextResponse.json({ authenticated: true });
+  const authClient = createServerClient(url, publishableKey, {
+    cookies: {
+      getAll() {
+        return request.cookies.getAll();
+      },
+      setAll(cookiesToSet) {
+        cookiesToSet.forEach(({ name, value }) => {
+          request.cookies.set(name, value);
+        });
+        cookiesToSet.forEach(({ name, value, options }) => {
+          response.cookies.set(name, value, options);
+        });
+      },
+    },
   });
+
+  const { error: signInError } = await authClient.auth.signInWithPassword({
+    phone: contact.phone_e164,
+    password,
+  });
+
+  if (signInError) return invalidCredentials();
+  return response;
 }

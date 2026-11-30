@@ -124,6 +124,7 @@ export default function Home() {
   const [section, setSection] = useState<Section>("family");
   const [treeStyle, setTreeStyle] = useState<TreeStyle>("tree");
   const [memberNumber, setMemberNumber] = useState("");
+  const [memberPassword, setMemberPassword] = useState("");
   const [adminPhone, setAdminPhone] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -288,29 +289,24 @@ export default function Home() {
       const response = await fetch("/api/auth/sign-in", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ memberNumber: memberNumber.trim() }),
+        body: JSON.stringify({
+          memberNumber: memberNumber.trim(),
+          password: memberPassword,
+        }),
       });
-      const result = (await response.json()) as {
-        member?: Member;
-        members?: Member[];
-        relationships?: Relationship[];
-        posts?: Post[];
-        error?: string;
-      };
-      if (!response.ok || !result.member) {
-        throw new Error(result.error ?? "The registration number was not found.");
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        throw new Error(result.error ?? "Unable to sign in.");
       }
-      setMembers(result.members ?? []);
-      setRelationships(result.relationships ?? []);
-      setPosts(result.posts ?? []);
-      setRequests([]);
-      setIsAdmin(false);
-      setVerifiedUser(null);
-      setCenterId(result.member.id);
-      setSection("family");
-      setSearch("");
-      setNotice("");
-      setScreen("home");
+      if (!client) throw new Error("Member access is not configured yet.");
+
+      const { data, error: userError } = await client.auth.getUser();
+      if (userError || !data.user) {
+        throw new Error("Unable to establish a secure session. Please try again.");
+      }
+
+      setMemberPassword("");
+      await continueWithAuthenticatedUser(data.user, memberNumber.trim().toUpperCase());
     } catch (signInError) {
       setError(signInError instanceof Error ? signInError.message : "Unable to sign in.");
     } finally {
@@ -679,10 +675,11 @@ export default function Home() {
                 <div className="auth-card__top">
                   <span className="eyebrow">{demoMode ? "FAMILY TREE DEMO" : "WELCOME BACK"}</span>
                   <h2>{demoMode ? "Explore the family tree" : "Member sign in"}</h2>
-                  <p>{demoMode ? "Enter a sample membership number to explore the fictional demo family." : "Enter your Jamat registration number to open the member portal."}</p>
+                  <p>{demoMode ? "Enter a sample membership number to explore the fictional demo family." : "Enter your Jamat registration number and password to open the member portal."}</p>
                 </div>
                 <form className="form-stack" onSubmit={demoMode ? signInDemo : signInMember}>
                   <label>Registration number<input autoComplete="username" onChange={(event) => setMemberNumber(event.target.value)} placeholder={demoMode ? "e.g. DEMO-000001" : "e.g. BHM-000123"} required value={memberNumber} /></label>
+                  {!demoMode && <label>Password<input autoComplete="current-password" onChange={(event) => setMemberPassword(event.target.value)} required type="password" value={memberPassword} /></label>}
                   <button className="button button--primary button--full" disabled={busy || !configured} type="submit">{busy ? (demoMode ? "Opening demo…" : "Signing in…") : (demoMode ? "View family tree" : "Sign in")} <span aria-hidden="true">→</span></button>
                 </form>
                 {!demoMode && (
