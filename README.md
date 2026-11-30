@@ -11,6 +11,10 @@ A private membership portal for family trees, member applications, and Jamat upd
 - Admin publishing for announcements, events, and opportunities.
 - Supabase row-level security so member records and family links are not publicly searchable.
 
+## Demo mode
+
+Set `NEXT_PUBLIC_DEMO_MODE=true` to let users enter a sample membership number without signing in. The demo uses fictional, in-code family records only and does not query Supabase; try `DEMO-000001` through `DEMO-000005`. Do not use this mode to share real member data. Set it to `false` (or remove it) for password-protected member access.
+
 ## Connect Supabase
 
 1. Enable phone/password authentication in Supabase. In **Authentication → Users**, create an Auth user for each approved member using their verified primary phone number and a unique temporary password. Do not reuse a shared password; deliver each temporary password privately. Administrators must also have an Auth user and a row in `jamat_admins`.

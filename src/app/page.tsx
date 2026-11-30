@@ -5,6 +5,7 @@ import type { User } from "@supabase/supabase-js";
 import Image from "next/image";
 import Link from "next/link";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { demoMembers, demoRelationships } from "@/lib/demo-family";
 
 type Member = {
   id: string;
@@ -50,6 +51,7 @@ type Screen =
   | "home";
 type Section = "family" | "updates" | "admin";
 type TreeStyle = "vertical" | "horizontal" | "tree";
+const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 
 function displayDate(value: string) {
   return new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" }).format(
@@ -102,7 +104,7 @@ function getGenerations(center: Member, members: Member[], relationships: Relati
   return [...ancestors, sameGeneration, ...descendants];
 }
 
-function MemberCard({ member, selected, onSelect }: { member: Member; selected: boolean; onSelect: () => void }) {
+function MemberCard({ member, selected, selectedLabel, onSelect }: { member: Member; selected: boolean; selectedLabel: string; onSelect: () => void }) {
   const initials = `${member.given_name.charAt(0)}${member.family_name.charAt(0)}`.toUpperCase();
   return (
     <button className={`member-card${selected ? " member-card--selected" : ""}`} onClick={onSelect} type="button">
@@ -112,7 +114,7 @@ function MemberCard({ member, selected, onSelect }: { member: Member; selected: 
         <span>{member.member_number}</span>
         {member.city && <span>{member.city}</span>}
       </span>
-      {selected && <span className="member-card__tag">You</span>}
+      {selected && <span className="member-card__tag">{selectedLabel}</span>}
     </button>
   );
 }
@@ -123,7 +125,6 @@ export default function Home() {
   const [treeStyle, setTreeStyle] = useState<TreeStyle>("tree");
   const [memberNumber, setMemberNumber] = useState("");
   const [adminPhone, setAdminPhone] = useState("");
-  const [memberPassword, setMemberPassword] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -148,7 +149,7 @@ export default function Home() {
       return null;
     }
   }, []);
-  const configured = client !== null;
+  const configured = demoMode || client !== null;
 
   const loadWorkspace = useCallback(async (user: User, requestedNumber?: string) => {
     if (!client) return;
@@ -252,7 +253,7 @@ export default function Home() {
   }, [client, loadWorkspace]);
 
   useEffect(() => {
-    if (!client) return;
+    if (!client || demoMode) return;
     let active = true;
     void (async () => {
       const { data, error: sessionError } = await client.auth.getSession();
@@ -287,26 +288,62 @@ export default function Home() {
       const response = await fetch("/api/auth/sign-in", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ memberNumber: memberNumber.trim(), password: memberPassword }),
+        body: JSON.stringify({ memberNumber: memberNumber.trim() }),
       });
-      const result = (await response.json()) as { accessToken?: string; refreshToken?: string; error?: string };
-      if (!response.ok || !result.accessToken || !result.refreshToken) {
-        throw new Error(result.error ?? "The registration number or password is incorrect.");
+      const result = (await response.json()) as {
+        member?: Member;
+        members?: Member[];
+        relationships?: Relationship[];
+        posts?: Post[];
+        error?: string;
+      };
+      if (!response.ok || !result.member) {
+        throw new Error(result.error ?? "The registration number was not found.");
       }
-      if (!client) throw new Error("Supabase is not configured.");
-      const { data, error: sessionError } = await client.auth.setSession({
-        access_token: result.accessToken,
-        refresh_token: result.refreshToken,
-      });
-      if (sessionError) throw sessionError;
-      if (!data.user) throw new Error("The signed-in account could not be loaded.");
-      setMemberPassword("");
-      await continueWithAuthenticatedUser(data.user, memberNumber.trim());
+      setMembers(result.members ?? []);
+      setRelationships(result.relationships ?? []);
+      setPosts(result.posts ?? []);
+      setRequests([]);
+      setIsAdmin(false);
+      setVerifiedUser(null);
+      setCenterId(result.member.id);
+      setSection("family");
+      setSearch("");
+      setNotice("");
+      setScreen("home");
     } catch (signInError) {
       setError(signInError instanceof Error ? signInError.message : "Unable to sign in.");
     } finally {
       setBusy(false);
     }
+  }
+
+  function signInDemo(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+
+    const requestedNumber = memberNumber.trim().toUpperCase();
+    const selectedMember = demoMembers.find((member) => member.member_number === requestedNumber);
+    if (!selectedMember) {
+      setError("Demo member number not found. Try DEMO-000001.");
+      setBusy(false);
+      return;
+    }
+
+    setMembers(demoMembers);
+    setRelationships(demoRelationships);
+    setPosts([]);
+    setRequests([]);
+    setIsAdmin(false);
+    setVerifiedUser(null);
+    setCenterId(selectedMember.id);
+    setSection("family");
+    setSearch("");
+    setNotice("Demo mode: this tree uses fictional sample data, not live member records.");
+    setScreen("home");
+    setBusy(false);
   }
 
   async function signInAdmin(event: FormEvent<HTMLFormElement>) {
@@ -428,6 +465,15 @@ export default function Home() {
   }
 
   async function signOut() {
+    if (demoMode) {
+      setMembers([]);
+      setRelationships([]);
+      setCenterId("");
+      setScreen("signin");
+      setNotice("");
+      setError("");
+      return;
+    }
     if (!client) return;
     const { error: signOutError } = await client.auth.signOut();
     if (signOutError) {
@@ -440,7 +486,6 @@ export default function Home() {
     setIsAdmin(false);
     setPendingUser(null);
     setPendingMemberNumber("");
-    setMemberPassword("");
     setAdminPassword("");
     setNewPassword("");
     setConfirmPassword("");
@@ -463,7 +508,7 @@ export default function Home() {
           <span className="brand__name">Bombay Halai<br />Memon Jamat</span>
         </Link>
         <div className="topbar__right">
-          <span className="privacy-label"><span aria-hidden="true">●</span> Private member portal</span>
+          <span className="privacy-label"><span aria-hidden="true">●</span> {demoMode ? "Family tree demo" : "Private member portal"}</span>
           {screen === "home" && <button className="button button--quiet" onClick={signOut} type="button">Sign out</button>}
         </div>
       </header>
@@ -489,7 +534,7 @@ export default function Home() {
             )}
             <div className="sidebar__foot">
               <span className="sidebar__avatar">{center?.member_number.slice(-2) ?? "BH"}</span>
-              <span><strong>Member access</strong><small>Password protected</small></span>
+              <span><strong>{demoMode ? "Demo access" : "Member access"}</strong><small>{demoMode ? "Sample data only" : "Registration number"}</small></span>
             </div>
           </aside>
 
@@ -502,7 +547,7 @@ export default function Home() {
                     <h1>Family tree</h1>
                     <p>Explore the generations connected to your family.</p>
                   </div>
-                  <div className="heading-badge"><span aria-hidden="true">✦</span> Private to your family</div>
+                  <div className="heading-badge"><span aria-hidden="true">✦</span> {demoMode ? "Sample demo tree" : "Private to your family"}</div>
                 </div>
                 {center ? (
                   <>
@@ -534,13 +579,14 @@ export default function Home() {
                       <div className={`generations generations--${treeStyle}`}>
                         {shownGenerations.map((generation, index) => generation.length > 0 && (
                           <section className={`generation${generation.some((member) => member.id === centerId) ? " generation--center" : ""}`} key={`${index}-${generation[0].id}`}>
-                            <span className="generation__label">{generation.some((member) => member.id === centerId) ? "YOU ARE HERE" : `GENERATION ${index + 1}`}</span>
+                            <span className="generation__label">{generation.some((member) => member.id === centerId) ? (demoMode ? "SELECTED MEMBER" : "YOU ARE HERE") : `GENERATION ${index + 1}`}</span>
                             <div className="generation__members">
                               {generation.map((member) => (
                                 <MemberCard
                                   key={member.id}
                                   member={member}
                                   selected={member.id === centerId}
+                                  selectedLabel={demoMode ? "Selected" : "You"}
                                   onSelect={() => setCenterId(member.id)}
                                 />
                               ))}
@@ -630,16 +676,23 @@ export default function Home() {
             )}
             {screen === "signin" && (
               <div className="auth-card">
-                <div className="auth-card__top"><span className="eyebrow">WELCOME BACK</span><h2>Member sign in</h2><p>Sign in using the registration number and password provided by the Jamat administrator.</p></div>
-                <form className="form-stack" onSubmit={signInMember}>
-                  <label>Registration number<input autoComplete="username" onChange={(event) => setMemberNumber(event.target.value)} placeholder="e.g. BHM-000123" required value={memberNumber} /></label>
-                  <label>Password<input autoComplete="current-password" onChange={(event) => setMemberPassword(event.target.value)} required type="password" value={memberPassword} /></label>
-                  <button className="button button--primary button--full" disabled={busy || !configured} type="submit">{busy ? "Signing in…" : "Sign in"} <span aria-hidden="true">→</span></button>
+                <div className="auth-card__top">
+                  <span className="eyebrow">{demoMode ? "FAMILY TREE DEMO" : "WELCOME BACK"}</span>
+                  <h2>{demoMode ? "Explore the family tree" : "Member sign in"}</h2>
+                  <p>{demoMode ? "Enter a sample membership number to explore the fictional demo family." : "Enter your Jamat registration number to open the member portal."}</p>
+                </div>
+                <form className="form-stack" onSubmit={demoMode ? signInDemo : signInMember}>
+                  <label>Registration number<input autoComplete="username" onChange={(event) => setMemberNumber(event.target.value)} placeholder={demoMode ? "e.g. DEMO-000001" : "e.g. BHM-000123"} required value={memberNumber} /></label>
+                  <button className="button button--primary button--full" disabled={busy || !configured} type="submit">{busy ? (demoMode ? "Opening demo…" : "Signing in…") : (demoMode ? "View family tree" : "Sign in")} <span aria-hidden="true">→</span></button>
                 </form>
-                <div className="auth-divider"><span>NEW TO THE JAMAT?</span></div>
-                <p className="inline-empty">Online applications are temporarily paused while member accounts are securely provisioned. Please contact the Jamat administrator.</p>
-                <button className="text-button" disabled={!configured} onClick={() => { setError(""); setNotice(""); setScreen("admin-signin"); }} type="button">Administrator sign in</button>
-                <p className="auth-footnote"><span aria-hidden="true">▣</span> Your member information is never publicly searchable.</p>
+                {!demoMode && (
+                  <>
+                    <div className="auth-divider"><span>NEW TO THE JAMAT?</span></div>
+                    <p className="inline-empty">Online applications are temporarily paused while member accounts are securely provisioned. Please contact the Jamat administrator.</p>
+                    <button className="text-button" disabled={!configured} onClick={() => { setError(""); setNotice(""); setScreen("admin-signin"); }} type="button">Administrator sign in</button>
+                    <p className="auth-footnote"><span aria-hidden="true">▣</span> Your member information is never publicly searchable.</p>
+                  </>
+                )}
               </div>
             )}
 
@@ -667,7 +720,7 @@ export default function Home() {
               </div>
             )}
 
-            {screen === "signin" && (
+            {screen === "signin" && !demoMode && (
               <div className="auth-card">
                 <div className="auth-card__top"><span className="eyebrow">MEMBERSHIP ACCESS</span><h2>New member?</h2><p>Contact the Jamat administrator to apply. Approved members receive a registration number and a unique temporary password.</p></div>
               </div>

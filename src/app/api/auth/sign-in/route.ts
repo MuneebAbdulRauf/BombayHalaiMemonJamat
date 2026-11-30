@@ -1,96 +1,79 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 
-const invalidCredentials = () =>
+const invalidMemberNumber = () =>
   NextResponse.json(
-    { error: "The registration number or password is incorrect." },
+    { error: "The registration number was not found." },
     { status: 401 },
   );
 
 export async function POST(request: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  if (!url || !publishableKey || !serviceRoleKey) {
+  if (!url || !serviceRoleKey) {
     return NextResponse.json(
-      { error: "Secure sign-in is not configured yet. Please contact the Jamat administrator." },
+      { error: "Member access is not configured yet. Please contact the Jamat administrator." },
       { status: 503 },
     );
   }
 
   let memberNumber: string;
-  let password: string;
   try {
     const body: unknown = await request.json();
     if (
       typeof body !== "object" ||
       body === null ||
-      !("memberNumber" in body) ||
-      typeof body.memberNumber !== "string" ||
-      !("password" in body) ||
-      typeof body.password !== "string"
+ !("memberNumber" in body) ||
+      typeof body.memberNumber !== "string"
     ) {
-      return invalidCredentials();
+      return invalidMemberNumber();
     }
-    memberNumber = body.memberNumber.trim();
-    password = body.password;
+    memberNumber = body.memberNumber.trim().toUpperCase();
   } catch {
-    return invalidCredentials();
+    return invalidMemberNumber();
   }
 
-  if (!memberNumber || memberNumber.length > 40 || !password || password.length > 128) {
-    return invalidCredentials();
+  if (!memberNumber || memberNumber.length > 40) {
+    return invalidMemberNumber();
   }
 
   const adminClient = createClient(url, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
+
   const { data: member, error: memberError } = await adminClient
     .from("members")
-    .select("id")
-    .eq("member_number", memberNumber)
+    .select("*")
+    .ilike("member_number", memberNumber)
     .maybeSingle();
 
   if (memberError) {
     console.error("Could not check the requested member number", memberError.message);
     return NextResponse.json(
-      { error: "Unable to sign in right now. Please try again." },
+      { error: "Unable to open the portal right now. Please try again." },
       { status: 500 },
     );
   }
+  if (!member) return invalidMemberNumber();
 
-  if (!member) return invalidCredentials();
+  const [membersResult, relationshipsResult, postsResult] = await Promise.all([
+    adminClient.from("members").select("*").order("family_name"),
+    adminClient.from("family_relationships").select("parent_member_id, child_member_id, relationship_type"),
+    adminClient.from("community_posts").select("id, title, body, category, created_at").eq("published", true).order("created_at", { ascending: false }),
+  ]);
 
-  const { data: contact, error: contactError } = await adminClient
-    .from("member_contacts")
-    .select("phone_e164")
-    .eq("member_id", member.id)
-    .eq("is_primary", true)
-    .maybeSingle();
-
-  if (contactError) {
-    console.error("Could not retrieve the member's primary contact", contactError.message);
+  if (membersResult.error || relationshipsResult.error || postsResult.error) {
     return NextResponse.json(
-      { error: "Unable to sign in right now. Please try again." },
+      { error: "Unable to load the member portal right now. Please try again." },
       { status: 500 },
     );
   }
-
-  if (!contact?.phone_e164) return invalidCredentials();
-
-  const authClient = createClient(url, publishableKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-  const { data, error } = await authClient.auth.signInWithPassword({
-    phone: contact.phone_e164,
-    password,
-  });
-
-  if (error || !data.session) return invalidCredentials();
 
   return NextResponse.json({
-    accessToken: data.session.access_token,
-    refreshToken: data.session.refresh_token,
+    member,
+    members: membersResult.data ?? [],
+    relationships: relationshipsResult.data ?? [],
+    posts: postsResult.data ?? [],
   });
 }
