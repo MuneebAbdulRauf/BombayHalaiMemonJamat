@@ -1,6 +1,6 @@
 export type Member = {
   id: string;
-  member_number: string;
+  member_number: string | null;
   given_name: string;
   family_name: string;
   gender: string | null;
@@ -8,6 +8,15 @@ export type Member = {
   date_of_death: string | null;
   city: string | null;
   primary_phone?: string | null;
+  family_code?: string | null;
+  reg_no?: string | null;
+  card_no?: string | null;
+  father_name?: string | null;
+  grandfather_name?: string | null;
+  father_member_number?: string | null;
+  grandfather_member_number?: string | null;
+  is_alive?: boolean | null;
+  replaced_member_number?: string | null;
   created_at?: string;
 };
 
@@ -31,12 +40,48 @@ export type ImmediateFamily = {
   children: Member[];
 };
 
+export type FamilyTreeTableRow = {
+  member: Member;
+  familyCode: string;
+  depth: number;
+  regNo: string;
+  cardNo: string;
+  nativePlace: string;
+  membershipNo: string;
+  surname: string;
+  name: string;
+  fatherName: string;
+  isAlive: boolean;
+  replacedMemberNumber: string | null;
+  isLinked?: boolean;
+};
+
 export function normalizeMemberNumber(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().replace(/\s+/g, " ").toUpperCase();
   if (!trimmed || trimmed.length > 40) return null;
   if (trimmed.includes("%") || trimmed.includes("_")) return null;
   return trimmed;
+}
+
+export function parseMembershipNumberParts(memberNumber: string | null | undefined): {
+  regNo: string | null;
+  cardNo: string | null;
+  nativePlace: string | null;
+} {
+  if (!memberNumber) return { regNo: null, cardNo: null, nativePlace: null };
+  const match = memberNumber.trim().match(/^(\d+)-(\d+)-(.+)$/);
+  if (!match) return { regNo: null, cardNo: null, nativePlace: null };
+  return {
+    regNo: match[1],
+    cardNo: match[2],
+    nativePlace: match[3].trim(),
+  };
+}
+
+export function isPlaceholderMemberNumber(memberNumber: string | null | undefined): boolean {
+  if (!memberNumber) return true;
+  return memberNumber.toUpperCase().startsWith("UNASSIGNED-");
 }
 
 export function extractConnectedFamily(
@@ -121,7 +166,6 @@ export function getGenerations(
     }
   }
 
-  // Include any remaining members that might belong to the passed list without edges
   for (const member of members) {
     if (!levelById.has(member.id)) {
       levelById.set(member.id, 0);
@@ -143,7 +187,12 @@ export function getGenerations(
     return list.sort((a, b) => {
       if (a.id === center.id) return -1;
       if (b.id === center.id) return 1;
-      return `${a.given_name} ${a.family_name}`.localeCompare(`${b.given_name} ${b.family_name}`);
+      if (a.family_code && b.family_code) {
+        return compareFamilyCodes(a.family_code, b.family_code);
+      }
+      return `${a.given_name ?? ""} ${a.family_name ?? ""}`.localeCompare(
+        `${b.given_name ?? ""} ${b.family_name ?? ""}`,
+      );
     });
   });
 
@@ -152,6 +201,246 @@ export function getGenerations(
     generations,
     centerGenerationIndex: centerGenerationIndex === -1 ? 0 : centerGenerationIndex,
   };
+}
+
+export function compareFamilyCodes(a: string, b: string): number {
+  const partsA = a.split("-").map((segment) => (/^\d+$/.test(segment) ? Number(segment) : segment));
+  const partsB = b.split("-").map((segment) => (/^\d+$/.test(segment) ? Number(segment) : segment));
+  const len = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < len; i += 1) {
+    const segA = partsA[i];
+    const segB = partsB[i];
+    if (segA === undefined) return -1;
+    if (segB === undefined) return 1;
+    if (typeof segA === "number" && typeof segB === "number") {
+      if (segA !== segB) return segA - segB;
+    } else {
+      const cmp = String(segA).localeCompare(String(segB));
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return 0;
+}
+
+export function buildFamilyTreeTableRows(
+  members: Member[],
+  relationships: Relationship[],
+): FamilyTreeTableRow[] {
+  if (members.length === 0) return [];
+
+  const byId = new Map(members.map((member) => [member.id, member]));
+  const childrenByParent = new Map<string, string[]>();
+  const parentsByChild = new Map<string, Relationship[]>();
+
+  for (const rel of relationships) {
+    if (!byId.has(rel.parent_member_id) || !byId.has(rel.child_member_id)) continue;
+    const children = childrenByParent.get(rel.parent_member_id) ?? [];
+    if (!children.includes(rel.child_member_id)) {
+      children.push(rel.child_member_id);
+      childrenByParent.set(rel.parent_member_id, children);
+    }
+
+    const parents = parentsByChild.get(rel.child_member_id) ?? [];
+    parents.push(rel);
+    parentsByChild.set(rel.child_member_id, parents);
+  }
+
+  const sortChildren = (ids: string[]) =>
+    [...ids].sort((idA, idB) => {
+      const mA = byId.get(idA)!;
+      const mB = byId.get(idB)!;
+      if (mA.family_code && mB.family_code) {
+        return compareFamilyCodes(mA.family_code, mB.family_code);
+      }
+      if (mA.family_code && !mB.family_code) return -1;
+      if (!mA.family_code && mB.family_code) return 1;
+      if (mA.date_of_birth && mB.date_of_birth && mA.date_of_birth !== mB.date_of_birth) {
+        return mA.date_of_birth.localeCompare(mB.date_of_birth);
+      }
+      return `${mA.given_name ?? ""} ${mA.family_name ?? ""}`.localeCompare(
+        `${mB.given_name ?? ""} ${mB.family_name ?? ""}`,
+      );
+    });
+
+  // Identify top-level roots (members with no recorded parents in the connected set)
+  const roots = members.filter((member) => !(parentsByChild.get(member.id)?.length));
+  roots.sort((a, b) => {
+    if (a.family_code && b.family_code) {
+      return compareFamilyCodes(a.family_code, b.family_code);
+    }
+    if (a.family_code && !b.family_code) return -1;
+    if (!a.family_code && b.family_code) return 1;
+    const aChildren = (childrenByParent.get(a.id) ?? []).length;
+    const bChildren = (childrenByParent.get(b.id) ?? []).length;
+    if (a.gender === "male" && b.gender !== "male") return -1;
+    if (b.gender === "male" && a.gender !== "male") return 1;
+    if (bChildren !== aChildren) return bChildren - aChildren;
+    return `${a.given_name ?? ""} ${a.family_name ?? ""}`.localeCompare(
+      `${b.given_name ?? ""} ${b.family_name ?? ""}`,
+    );
+  });
+
+  const rows: FamilyTreeTableRow[] = [];
+  const visited = new Set<string>();
+  const usedCodes = new Set<string>();
+
+  const toRow = (member: Member, generatedCode: string): FamilyTreeTableRow => {
+    const explicitCode = member.family_code?.trim();
+    const code =
+      explicitCode && !usedCodes.has(explicitCode) ? explicitCode : generatedCode;
+    usedCodes.add(code);
+    const depth = Math.max(0, code.split("-").length - 2);
+    const parsed = parseMembershipNumberParts(
+      isPlaceholderMemberNumber(member.member_number) ? null : member.member_number,
+    );
+    const regNo = member.reg_no?.trim() || parsed.regNo || "";
+    const cardNo = member.card_no?.trim() || parsed.cardNo || "";
+    const nativePlace = member.city?.trim() || parsed.nativePlace || "";
+    const membershipNo = isPlaceholderMemberNumber(member.member_number)
+      ? ""
+      : (member.member_number ?? "");
+
+    const parentEdges = parentsByChild.get(member.id) ?? [];
+    const fatherEdge =
+      parentEdges.find((edge) => edge.relationship_type === "father") ?? parentEdges[0];
+    const fatherRecord = fatherEdge ? byId.get(fatherEdge.parent_member_id) : undefined;
+    const fatherName =
+      member.father_name?.trim() ||
+      (fatherRecord ? fatherRecord.given_name ?? "" : "");
+
+    const isAlive = member.date_of_death
+      ? false
+      : member.is_alive !== undefined && member.is_alive !== null
+        ? member.is_alive
+        : true;
+
+    return {
+      member,
+      familyCode: code,
+      depth,
+      regNo,
+      cardNo,
+      nativePlace,
+      membershipNo,
+      surname: member.family_name ?? "",
+      name: member.given_name ?? "",
+      fatherName,
+      isAlive,
+      replacedMemberNumber: member.replaced_member_number ?? null,
+      isLinked: true,
+    };
+  };
+
+  const visit = (memberId: string, code: string) => {
+    if (visited.has(memberId)) return;
+    const member = byId.get(memberId);
+    if (!member) return;
+    visited.add(memberId);
+
+    const row = toRow(member, code);
+    rows.push(row);
+
+    const childIds = sortChildren(childrenByParent.get(memberId) ?? []);
+    const usedChildIndices = new Set<number>();
+    for (const childId of childIds) {
+      const child = byId.get(childId);
+      const explicit = child?.family_code?.trim();
+      if (explicit && explicit.startsWith(`${row.familyCode}-`)) {
+        const suffix = explicit.slice(row.familyCode.length + 1);
+        if (/^\d+$/.test(suffix)) {
+          usedChildIndices.add(Number(suffix));
+        }
+      }
+    }
+
+    let childIndex = 1;
+    for (const childId of childIds) {
+      if (visited.has(childId)) continue;
+      while (
+        usedChildIndices.has(childIndex) ||
+        usedCodes.has(`${row.familyCode}-${String(childIndex).padStart(2, "0")}`)
+      ) {
+        childIndex += 1;
+      }
+      const nextCode = `${row.familyCode}-${String(childIndex).padStart(2, "0")}`;
+      const child = byId.get(childId);
+      if (!child?.family_code?.trim()) {
+        usedChildIndices.add(childIndex);
+        childIndex += 1;
+      }
+      visit(childId, nextCode);
+    }
+  };
+
+  let rootIndex = 0;
+  for (const root of roots) {
+    if (visited.has(root.id)) continue;
+    do {
+      rootIndex += 1;
+    } while (usedCodes.has(`F-${String(rootIndex).padStart(2, "0")}`));
+    const rootCode = `F-${String(rootIndex).padStart(2, "0")}`;
+    visit(root.id, rootCode);
+  }
+
+  for (const member of members) {
+    if (!visited.has(member.id)) {
+      do {
+        rootIndex += 1;
+      } while (usedCodes.has(`F-${String(rootIndex).padStart(2, "0")}`));
+      visit(member.id, `F-${String(rootIndex).padStart(2, "0")}`);
+    }
+  }
+
+  // Keep rows sorted in natural hierarchical Family Code order
+  rows.sort((a, b) => compareFamilyCodes(a.familyCode, b.familyCode));
+
+  return rows;
+}
+
+export function buildUnlinkedFamilyRows(members: Member[]): FamilyTreeTableRow[] {
+  return [...members]
+    .sort((a, b) => {
+      const numA = a.member_number ?? "";
+      const numB = b.member_number ?? "";
+      if (numA && numB && numA !== numB) return numA.localeCompare(numB);
+      return `${a.given_name ?? ""} ${a.family_name ?? ""}`.localeCompare(
+        `${b.given_name ?? ""} ${b.family_name ?? ""}`,
+      );
+    })
+    .map((member) => {
+      const parsed = parseMembershipNumberParts(
+        isPlaceholderMemberNumber(member.member_number)
+          ? null
+          : member.member_number,
+      );
+      const regNo = member.reg_no?.trim() || parsed.regNo || "";
+      const cardNo = member.card_no?.trim() || parsed.cardNo || "";
+      const nativePlace = member.city?.trim() || parsed.nativePlace || "";
+      const membershipNo = isPlaceholderMemberNumber(member.member_number)
+        ? ""
+        : (member.member_number ?? "");
+      const isAlive = member.date_of_death
+        ? false
+        : member.is_alive !== undefined && member.is_alive !== null
+          ? member.is_alive
+          : true;
+
+      return {
+        member,
+        familyCode: "Unlinked",
+        depth: 0,
+        regNo,
+        cardNo,
+        nativePlace,
+        membershipNo,
+        surname: member.family_name ?? "",
+        name: member.given_name ?? "",
+        fatherName: member.father_name?.trim() || "",
+        isAlive,
+        replacedMemberNumber: member.replaced_member_number ?? null,
+        isLinked: false,
+      };
+    });
 }
 
 export function getImmediateFamily(
@@ -167,7 +456,10 @@ export function getImmediateFamily(
       const member = byId.get(rel.parent_member_id);
       return member ? { member, role: rel.relationship_type } : null;
     })
-    .filter((entry): entry is { member: Member; role: Relationship["relationship_type"] } => entry !== null);
+    .filter(
+      (entry): entry is { member: Member; role: Relationship["relationship_type"] } =>
+        entry !== null,
+    );
 
   const parentIds = new Set(parentLinks.map((rel) => rel.parent_member_id));
   const childIds = new Set(
