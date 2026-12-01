@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
 
   const { data: memberData, error: memberError } = await supabase
     .from("members")
-    .select("id, member_number, given_name, family_name, gender, date_of_birth, date_of_death, city, created_at")
+    .select("*")
     .ilike("member_number", memberNumber)
     .maybeSingle();
 
@@ -112,6 +112,7 @@ export async function POST(request: NextRequest) {
       const { data: relBatch, error: relError } = await supabase
         .from("family_relationships")
         .select("parent_member_id, child_member_id, relationship_type")
+        .order("id", { ascending: true })
         .range(offset, offset + pageSize - 1);
 
       if (relError) throw relError;
@@ -127,7 +128,7 @@ export async function POST(request: NextRequest) {
       const chunk = memberIds.slice(i, i + 200);
       const { data: memberBatch, error: batchError } = await supabase
         .from("members")
-        .select("id, member_number, given_name, family_name, gender, date_of_birth, date_of_death, city, created_at")
+        .select("*")
         .in("id", chunk);
 
       if (batchError) throw batchError;
@@ -140,6 +141,29 @@ export async function POST(request: NextRequest) {
         a.given_name.localeCompare(b.given_name),
     );
 
+    const { data: contactsData } = await supabase
+      .from("member_contacts")
+      .select("member_id, phone_e164, is_primary")
+      .in("member_id", memberIds)
+      .eq("is_primary", true);
+
+    const phoneByMemberId = new Map<string, string>();
+    for (const contact of contactsData ?? []) {
+      if (contact.member_id && contact.phone_e164) {
+        phoneByMemberId.set(contact.member_id, contact.phone_e164);
+      }
+    }
+
+    const enrichedMember: Member = {
+      ...member,
+      primary_phone: phoneByMemberId.get(member.id) ?? null,
+    };
+
+    const enrichedMembers: Member[] = connectedMembers.map((item) => ({
+      ...item,
+      primary_phone: phoneByMemberId.get(item.id) ?? null,
+    }));
+
     const { data: postsData } = await supabase
       .from("community_posts")
       .select("id, title, body, category, created_at")
@@ -148,9 +172,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       mode: "supabase",
-      member,
-      members: connectedMembers,
+      member: enrichedMember,
+      members: enrichedMembers,
       relationships,
+      totalRelationshipsInDb: allRelationships.length,
       posts: (postsData ?? []) as Post[],
     });
   } catch (lookupError) {

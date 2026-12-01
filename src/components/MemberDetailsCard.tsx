@@ -90,6 +90,12 @@ export function MemberDetailsCard({
           <dt>City / Native place</dt>
           <dd>{member.city || "Not recorded"}</dd>
         </div>
+        {member.primary_phone && (
+          <div className="member-details__item">
+            <dt>Primary phone</dt>
+            <dd>{member.primary_phone}</dd>
+          </div>
+        )}
       </dl>
     </section>
   );

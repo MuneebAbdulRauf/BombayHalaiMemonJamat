@@ -25,6 +25,7 @@ type LookupPayload = {
   member?: Member;
   members?: Member[];
   relationships?: Relationship[];
+  totalRelationshipsInDb?: number;
   posts?: Post[];
   error?: string;
 };
@@ -97,6 +98,7 @@ export function PortalClient() {
   const [rootMember, setRootMember] = useState<Member | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [relationships, setRelationships] = useState<Relationship[]>([]);
+  const [totalRelationshipsInDb, setTotalRelationshipsInDb] = useState<number | null>(null);
   const [centerId, setCenterId] = useState("");
   const [posts, setPosts] = useState<Post[]>([]);
   const [isDemoView, setIsDemoView] = useState(
@@ -220,6 +222,11 @@ export function PortalClient() {
       setRootMember(payload.member);
       setMembers(payload.members ?? [payload.member]);
       setRelationships(payload.relationships ?? []);
+      setTotalRelationshipsInDb(
+        typeof payload.totalRelationshipsInDb === "number"
+          ? payload.totalRelationshipsInDb
+          : null,
+      );
       setPosts(payload.posts ?? []);
       setCenterId(payload.member.id);
       setIsDemoView(payload.mode === "demo");
@@ -241,6 +248,7 @@ export function PortalClient() {
     setRootMember(null);
     setMembers([]);
     setRelationships([]);
+    setTotalRelationshipsInDb(null);
     setPosts([]);
     setCenterId("");
     setSearch("");
@@ -511,8 +519,8 @@ export function PortalClient() {
                       </section>
                     )}
 
-                    {members.length > 1 ? (
-                      hasVisibleGenerationMembers ? (
+                    {hasVisibleGenerationMembers ? (
+                      <>
                         <div
                           className={`generations generations--${treeStyle}`}
                           aria-label="Complete family tree generations"
@@ -551,31 +559,29 @@ export function PortalClient() {
                               ),
                           )}
                         </div>
-                      ) : (
-                        <div className="empty-state">
-                          <span className="empty-state__icon">⌕</span>
-                          <h2>No matching family members</h2>
-                          <p>
-                            No one in this family tree matches &ldquo;{search}&rdquo;.
+                        {members.length === 1 && (
+                          <p className="inline-empty">
+                            {totalRelationshipsInDb === 0
+                              ? "No parent-child links are in the Supabase family_relationships table yet. Add links to family_relationships to display connected generations here."
+                              : "No parent or child links are recorded in family_relationships for this member yet."}
                           </p>
-                          <button
-                            className="button button--outline button--small"
-                            style={{ marginTop: "14px" }}
-                            onClick={() => setSearch("")}
-                            type="button"
-                          >
-                            Clear search
-                          </button>
-                        </div>
-                      )
+                        )}
+                      </>
                     ) : (
                       <div className="empty-state">
-                        <span className="empty-state__icon">♧</span>
-                        <h2>No linked family members yet</h2>
+                        <span className="empty-state__icon">⌕</span>
+                        <h2>No matching family members</h2>
                         <p>
-                          This member record does not have parent or child links
-                          recorded in the family relationships table yet.
+                          No one in this family tree matches &ldquo;{search}&rdquo;.
                         </p>
+                        <button
+                          className="button button--outline button--small"
+                          style={{ marginTop: "14px" }}
+                          onClick={() => setSearch("")}
+                          type="button"
+                        >
+                          Clear search
+                        </button>
                       </div>
                     )}
                   </>

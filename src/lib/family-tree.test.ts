@@ -14,6 +14,7 @@ import { demoMembers, demoRelationships } from "./demo-family";
 
 test("normalizeMemberNumber trims, uppercases, and rejects invalid patterns", () => {
   assert.equal(normalizeMemberNumber("  bhm-000123 "), "BHM-000123");
+  assert.equal(normalizeMemberNumber("0127-127-Savar  Kundla"), "0127-127-SAVAR KUNDLA");
   assert.equal(normalizeMemberNumber("demo-000001"), "DEMO-000001");
   assert.equal(normalizeMemberNumber(""), null);
   assert.equal(normalizeMemberNumber("   "), null);

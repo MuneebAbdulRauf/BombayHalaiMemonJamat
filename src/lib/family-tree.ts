@@ -7,6 +7,7 @@ export type Member = {
   date_of_birth: string | null;
   date_of_death: string | null;
   city: string | null;
+  primary_phone?: string | null;
   created_at?: string;
 };
 
@@ -32,7 +33,7 @@ export type ImmediateFamily = {
 
 export function normalizeMemberNumber(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const trimmed = value.trim().toUpperCase();
+  const trimmed = value.trim().replace(/\s+/g, " ").toUpperCase();
   if (!trimmed || trimmed.length > 40) return null;
   if (trimmed.includes("%") || trimmed.includes("_")) return null;
   return trimmed;
