@@ -253,3 +253,13 @@ test("buildUnlinkedFamilyRows formats same-family directory records sorted by me
   assert.equal(rows[0].isLinked, false);
   assert.equal(rows[1].regNo, "0881");
 });
+
+test("normalizePhoneNumber normalizes Pakistani mobile formats and E.164 values", async () => {
+  const { normalizePhoneNumber } = await import("./family-tree");
+  assert.equal(normalizePhoneNumber("0300-1234567"), "+923001234567");
+  assert.equal(normalizePhoneNumber("0300 123 4567"), "+923001234567");
+  assert.equal(normalizePhoneNumber("923001234567"), "+923001234567");
+  assert.equal(normalizePhoneNumber("+923001234567"), "+923001234567");
+  assert.equal(normalizePhoneNumber("   "), null);
+  assert.equal(normalizePhoneNumber(null), null);
+});

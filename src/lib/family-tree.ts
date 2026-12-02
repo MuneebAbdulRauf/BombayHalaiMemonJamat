@@ -17,6 +17,13 @@ export type Member = {
   grandfather_member_number?: string | null;
   is_alive?: boolean | null;
   replaced_member_number?: string | null;
+  education?: string | null;
+  profession?: string | null;
+  marital_status?: string | null;
+  dependents_count?: number | null;
+  home_address?: string | null;
+  location?: string | null;
+  is_jamat_member?: boolean | null;
   created_at?: string;
 };
 
@@ -62,6 +69,25 @@ export function normalizeMemberNumber(value: unknown): string | null {
   if (!trimmed || trimmed.length > 40) return null;
   if (trimmed.includes("%") || trimmed.includes("_")) return null;
   return trimmed;
+}
+
+export function normalizePhoneNumber(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.trim().replace(/[\s()-]/g, "");
+  if (!cleaned) return null;
+  if (cleaned.startsWith("03") && cleaned.length === 11 && /^\d+$/.test(cleaned)) {
+    return `+92${cleaned.slice(1)}`;
+  }
+  if (cleaned.startsWith("92") && cleaned.length === 12 && /^\d+$/.test(cleaned)) {
+    return `+${cleaned}`;
+  }
+  if (/^\+\d{7,15}$/.test(cleaned)) {
+    return cleaned;
+  }
+  if (/^\d{7,15}$/.test(cleaned)) {
+    return `+${cleaned}`;
+  }
+  return cleaned;
 }
 
 export function parseMembershipNumberParts(memberNumber: string | null | undefined): {
