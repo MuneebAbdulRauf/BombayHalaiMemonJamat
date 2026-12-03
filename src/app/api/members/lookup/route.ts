@@ -36,13 +36,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Public member login & full-profile lookup is hidden in Phase 1 so no one
-  // can view another member's private details using only a membership number.
   if (!checkOnly) {
     return NextResponse.json(
       {
         error:
-          "Member lookup is temporarily disabled while Phase 1 directory updates are collected.",
+          "Direct profile lookup requires signing in with your Membership No. and password.",
       },
       { status: 403 },
     );
@@ -51,7 +49,7 @@ export async function POST(request: NextRequest) {
   const memberNumber = normalizeMemberNumber(rawNumber);
   if (!memberNumber) {
     return NextResponse.json(
-      { error: "Enter a valid membership number (for example 0727-043-Datha)." },
+      { error: "Enter a valid membership number (for example 1234-001-City)." },
       { status: 400 },
     );
   }
@@ -90,30 +88,6 @@ export async function POST(request: NextRequest) {
 
   if (exactMatch && exactMatch.length > 0) {
     return NextResponse.json({ exists: true });
-  }
-
-  const spaceFlexible = memberNumber.replace(/\s+/g, "%");
-  if (spaceFlexible !== memberNumber) {
-    const { data: spaceMatch } = await supabase
-      .from("members")
-      .select("id")
-      .ilike("member_number", spaceFlexible)
-      .limit(1);
-    if (spaceMatch && spaceMatch.length > 0) {
-      return NextResponse.json({ exists: true });
-    }
-  }
-
-  const regCardOnly = memberNumber.match(/^(\d+)-(\d+)$/);
-  if (regCardOnly) {
-    const { data: prefixMatch } = await supabase
-      .from("members")
-      .select("id")
-      .ilike("member_number", `${regCardOnly[1]}-${regCardOnly[2]}-%`)
-      .limit(1);
-    if (prefixMatch && prefixMatch.length > 0) {
-      return NextResponse.json({ exists: true });
-    }
   }
 
   return NextResponse.json({ exists: false });

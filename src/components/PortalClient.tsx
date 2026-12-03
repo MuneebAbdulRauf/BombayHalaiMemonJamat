@@ -1,23 +1,43 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { demoMembers } from "@/lib/demo-family";
 import {
-  formatMemberDate,
   normalizeMemberNumber,
   normalizePhoneNumber,
 } from "@/lib/family-tree";
+import type { MemberProfile } from "@/lib/member-profile";
 import {
   RegistrationForm,
   type DemoSubmitPayload,
-  type RegistrationResult,
+  type RegistrationSuccessResult,
 } from "@/components/RegistrationForm";
+import { MemberProfileView } from "@/components/MemberProfileView";
+
+type EntryTab = "register" | "sign-in";
+
+type DemoAccount = {
+  password: string;
+  profile: MemberProfile;
+};
 
 export function PortalClient() {
-  const [submissionResult, setSubmissionResult] =
-    useState<RegistrationResult | null>(null);
+  const [activeTab, setActiveTab] = useState<EntryTab>("register");
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [profile, setProfile] = useState<MemberProfile | null>(null);
+
+  // Member sign-in state
+  const [signInNumber, setSignInNumber] = useState("");
+  const [signInPassword, setSignInPassword] = useState("");
+  const [signInBusy, setSignInBusy] = useState(false);
+
+  // Demo mode preview account registry in memory
+  const [demoAccounts, setDemoAccounts] = useState<Record<string, DemoAccount>>(
+    {},
+  );
+
   const [isDemoView, setIsDemoView] = useState(
     process.env.NEXT_PUBLIC_DEMO_MODE === "true",
   );
@@ -61,72 +81,154 @@ export function PortalClient() {
     };
   }, []);
 
-  function handleRegistrationSuccess(result: RegistrationResult) {
-    setSubmissionResult(result);
+  function handleRegistrationSuccess(result: RegistrationSuccessResult) {
+    setSessionToken(result.token);
+    setProfile(result.profile);
     setError("");
     setNotice(
       result.extendedSchema === false
-        ? "Member saved, but new profile columns are missing in Supabase. Run supabase/migrations/20261202010000_phase1_member_profile_fields.sql in Supabase SQL Editor."
+        ? "Member saved and password created. Run the SQL migrations in Supabase SQL Editor to enable all profile columns."
         : result.matchedExisting
-          ? "Existing Jamat member record matched and updated."
-          : "New member record added to the directory.",
+          ? "Existing Jamat record updated and password set. You are now signed in."
+          : "Member record created and password set. You are now signed in.",
     );
   }
 
   function handleDemoRegistration(payload: DemoSubmitPayload) {
-    const normalizedSelf = payload.isSelfMember
-      ? normalizeMemberNumber(payload.selfMemberNumber)
-      : null;
-    const matchedExisting = Boolean(
-      normalizedSelf &&
-        demoMembers.some(
-          (item) => item.member_number?.toUpperCase() === normalizedSelf,
-        ),
+    const normalizedSelf = normalizeMemberNumber(payload.selfMemberNumber);
+    if (!normalizedSelf) {
+      setError("Enter a valid Membership No.");
+      return;
+    }
+
+    if (demoAccounts[normalizedSelf]) {
+      setError(
+        "This membership number already has a password set. Sign in to view or update your details.",
+      );
+      return;
+    }
+
+    const matchedExisting = demoMembers.some(
+      (item) => item.member_number?.toUpperCase() === normalizedSelf,
     );
     const parsedDependents =
       payload.maritalStatus === "Married"
         ? payload.dependentsCount === "10+"
           ? 10
           : Number.parseInt(payload.dependentsCount || "0", 10)
-        : 0;
+        : null;
+
+    const createdProfile: MemberProfile = {
+      id: `demo-${normalizedSelf}`,
+      memberNumber: normalizedSelf,
+      givenName: payload.givenName,
+      familyName: payload.familyName,
+      dateOfBirth: payload.dateOfBirth || null,
+      education: payload.education || null,
+      profession: payload.profession || null,
+      maritalStatus: payload.maritalStatus || null,
+      dependentsCount:
+        parsedDependents !== null && Number.isFinite(parsedDependents)
+          ? parsedDependents
+          : null,
+      city: payload.city,
+      location: payload.city === "Karachi" ? payload.location || null : null,
+      nativePlace: null,
+      homeAddress: payload.homeAddress || null,
+      cellPhone: normalizePhoneNumber(payload.cellPhone),
+      isFatherMember: payload.isFatherMember,
+      fatherName: payload.fatherName || null,
+      isFatherAlive: payload.isFatherAlive,
+      fatherMembershipReplaced: payload.fatherMembershipReplaced,
+      fatherMemberNumber: normalizeMemberNumber(payload.fatherMemberNumber),
+      isGrandfatherMember: payload.isGrandfatherMember,
+      grandfatherName: payload.grandfatherName || null,
+      isGrandfatherAlive: payload.isGrandfatherAlive,
+      grandfatherMembershipReplaced: payload.grandfatherMembershipReplaced,
+      grandfatherMemberNumber: normalizeMemberNumber(
+        payload.grandfatherMemberNumber,
+      ),
+    };
+
+    setDemoAccounts((prev) => ({
+      ...prev,
+      [normalizedSelf]: {
+        password: payload.password,
+        profile: createdProfile,
+      },
+    }));
 
     handleRegistrationSuccess({
       mode: "demo",
       matchedExisting,
       extendedSchema: true,
-      submitted: {
-        isSelfMember: payload.isSelfMember,
-        memberNumber: normalizedSelf,
-        givenName: payload.givenName,
-        familyName: payload.familyName,
-        dateOfBirth: payload.dateOfBirth || null,
-        education: payload.education || null,
-        profession: payload.profession || null,
-        maritalStatus: payload.maritalStatus || null,
-        dependentsCount: Number.isFinite(parsedDependents)
-          ? parsedDependents
-          : null,
-        homeAddress: payload.homeAddress || null,
-        location: payload.location || null,
-        cellPhone: normalizePhoneNumber(payload.cellPhone),
-        isFatherMember: payload.isFatherMember,
-        fatherName: payload.fatherName || null,
-        isFatherAlive: payload.isFatherAlive,
-        fatherMembershipReplaced: payload.fatherMembershipReplaced,
-        fatherMemberNumber: normalizeMemberNumber(payload.fatherMemberNumber),
-        isGrandfatherMember: payload.isGrandfatherMember,
-        grandfatherName: payload.grandfatherName || null,
-        grandfatherMemberNumber: normalizeMemberNumber(
-          payload.grandfatherMemberNumber,
-        ),
-      },
+      token: `demo-token-${normalizedSelf}`,
+      profile: createdProfile,
     });
   }
 
-  function resetForm() {
-    setSubmissionResult(null);
+  async function handleSignIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setError("");
     setNotice("");
+
+    const normalized = normalizeMemberNumber(signInNumber);
+    if (!normalized || !signInPassword) {
+      setError("Enter both your Membership No. and password.");
+      return;
+    }
+
+    if (isDemoView) {
+      const account = demoAccounts[normalized];
+      if (!account || account.password !== signInPassword) {
+        setError(
+          "Incorrect Membership No. or password. Complete the registration form first to set your password.",
+        );
+        return;
+      }
+      setSessionToken(`demo-token-${normalized}`);
+      setProfile(account.profile);
+      setSignInPassword("");
+      setNotice("Signed in to your member profile.");
+      return;
+    }
+
+    setSignInBusy(true);
+    try {
+      const response = await fetch("/api/auth/sign-in", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          memberNumber: normalized,
+          password: signInPassword,
+        }),
+      });
+      const data = (await response.json()) as {
+        authenticated?: boolean;
+        token?: string;
+        profile?: MemberProfile;
+        error?: string;
+      };
+      if (!response.ok || !data.authenticated || !data.token || !data.profile) {
+        throw new Error(data.error ?? "Unable to sign in.");
+      }
+      setSessionToken(data.token);
+      setProfile(data.profile);
+      setSignInPassword("");
+      setNotice("Signed in to your member profile.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to sign in.");
+    } finally {
+      setSignInBusy(false);
+    }
+  }
+
+  function handleSignOut() {
+    setSessionToken(null);
+    setProfile(null);
+    setError("");
+    setNotice("You have signed out.");
+    setActiveTab("sign-in");
   }
 
   return (
@@ -140,65 +242,80 @@ export function PortalClient() {
           <Image
             alt="Bombay Halai Memon Jamat Karachi emblem"
             className="brand__logo"
-            height={54}
+            height={50}
             priority
             src="/BHMJ%20Karachi%20Emblem%20Logo.png"
-            width={54}
+            width={50}
           />
-          <span className="brand__name">
-            Bombay Halai
-            <br />
-            Memon Jamat
-          </span>
+          <span className="brand__name">Bombay Halai Memon Jamat</span>
         </Link>
         <div className="topbar__right">
-          <span className="privacy-label">
-            <span aria-hidden="true">●</span>{" "}
-            {isDemoView ? "Phase 1 form preview" : "Phase 1 member intake"}
-          </span>
+          {profile ? (
+            <button
+              className="button button--outline button--small"
+              onClick={handleSignOut}
+              type="button"
+            >
+              Sign out
+            </button>
+          ) : (
+            <button
+              className="button button--outline button--small"
+              onClick={() => {
+                setError("");
+                setNotice("");
+                setActiveTab(activeTab === "register" ? "sign-in" : "register");
+              }}
+              type="button"
+            >
+              {activeTab === "register"
+                ? "Member sign in"
+                : "Update / register"}
+            </button>
+          )}
         </div>
       </header>
 
       <div className="entry-layout">
         <section className="welcome-panel">
           <div className="welcome-panel__content">
-            <span className="eyebrow">PHASE 1 · DIRECTORY UPDATE</span>
+            <span className="eyebrow">MEMBER DIRECTORY &amp; PORTAL</span>
             <h1>
               Updating our Jamat <em>directory together.</em>
             </h1>
             <p>
-              Help us update existing Bombay Halai Memon Jamat member records
-              and register new family members so every household is accurately
-              represented.
+              Verify your existing Jamat membership number or enter your newly
+              allotted registration number so your household details stay
+              accurate and up to date.
             </p>
             <div className="welcome-points">
               <div>
                 <span className="welcome-points__icon">✓</span>
                 <span>
-                  <strong>Update existing Jamat records</strong>
+                  <strong>Search &amp; verify your card</strong>
                   <small>
-                    Already a member? Enter your Membership No. to match your
-                    record and add updated contact and household details.
-                  </small>
-                </span>
-              </div>
-              <div>
-                <span className="welcome-points__icon">+</span>
-                <span>
-                  <strong>Register new members</strong>
-                  <small>
-                    Not registered yet? Choose &ldquo;No&rdquo; on Question 1 to
-                    add your profile and link father or grandfather records.
+                    Type the start of your registration number to select your
+                    card, or enter your full newly allotted Membership No.
                   </small>
                 </span>
               </div>
               <div>
                 <span className="welcome-points__icon">▣</span>
                 <span>
-                  <strong>Private by design</strong>
+                  <strong>Private password access</strong>
                   <small>
-                    Public membership lookup is paused during Phase 1 so member
-                    details remain protected while the directory is updated.
+                    Set your password at the end of the form so only you can
+                    sign in to view and edit your details.
+                  </small>
+                </span>
+              </div>
+              <div>
+                <span className="welcome-points__icon">✦</span>
+                <span>
+                  <strong>Family tree coming next</strong>
+                  <small>
+                    Your father and grandfather lineage details are saved now;
+                    the family tree will be shown in the next phase.
                   </small>
                 </span>
               </div>
@@ -255,166 +372,123 @@ export function PortalClient() {
           )}
 
           <div className="auth-card auth-card--wide">
-            {!submissionResult ? (
-              <RegistrationForm
+            {profile && sessionToken ? (
+              <MemberProfileView
                 isDemoMode={isDemoView}
-                onDemoRegister={handleDemoRegistration}
-                onSuccess={handleRegistrationSuccess}
+                onDemoPasswordUpdate={(newPwd) => {
+                  const key = profile.memberNumber?.toUpperCase();
+                  if (key && demoAccounts[key]) {
+                    setDemoAccounts((prev) => ({
+                      ...prev,
+                      [key]: { ...prev[key], password: newPwd },
+                    }));
+                  }
+                  setNotice("Your password has been updated.");
+                }}
+                onDemoProfileUpdate={(updated) => {
+                  const key = updated.memberNumber?.toUpperCase();
+                  if (key && demoAccounts[key]) {
+                    setDemoAccounts((prev) => ({
+                      ...prev,
+                      [key]: { ...prev[key], profile: updated },
+                    }));
+                  }
+                  setProfile(updated);
+                  setNotice("Your member details have been updated.");
+                }}
+                onProfileUpdated={(updated, msg) => {
+                  setProfile(updated);
+                  setNotice(msg);
+                }}
+                onSignOut={handleSignOut}
+                profile={profile}
+                sessionToken={sessionToken}
               />
             ) : (
-              <div className="submission-summary">
-                <div className="auth-card__top">
-                  <span className="eyebrow">SUBMISSION CONFIRMED</span>
-                  <h2>
-                    {submissionResult.matchedExisting
-                      ? "Existing record updated"
-                      : "New member recorded"}
-                  </h2>
-                  <p>
-                    {submissionResult.matchedExisting
-                      ? "Your Membership No. matched an existing Jamat record and your updated profile details have been saved."
-                      : "Your member profile and lineage answers have been recorded in the Jamat directory."}
-                  </p>
-                </div>
-
-                <div className="submission-badge-row">
-                  <span
-                    className={`submission-badge${
-                      submissionResult.matchedExisting
-                        ? " submission-badge--matched"
-                        : ""
-                    }`}
-                  >
-                    {submissionResult.matchedExisting
-                      ? "Matched & updated existing member"
-                      : "Created new member record"}
-                  </span>
-                  {submissionResult.mode === "demo" && (
-                    <span className="submission-badge submission-badge--demo">
-                      Preview mode (not saved to live DB)
-                    </span>
-                  )}
-                </div>
-
-                <dl className="member-details__grid submission-grid">
-                  <div className="member-details__item">
-                    <dt>Jamat Member</dt>
-                    <dd>
-                      {submissionResult.submitted.isSelfMember ? "Yes" : "No"}
-                    </dd>
-                  </div>
-                  {submissionResult.submitted.memberNumber && (
-                    <div className="member-details__item">
-                      <dt>Membership No.</dt>
-                      <dd>{submissionResult.submitted.memberNumber}</dd>
-                    </div>
-                  )}
-                  <div className="member-details__item">
-                    <dt>Name of Member</dt>
-                    <dd>{submissionResult.submitted.givenName}</dd>
-                  </div>
-                  <div className="member-details__item">
-                    <dt>Surname</dt>
-                    <dd>{submissionResult.submitted.familyName}</dd>
-                  </div>
-                  <div className="member-details__item">
-                    <dt>Date of Birth</dt>
-                    <dd>
-                      {formatMemberDate(submissionResult.submitted.dateOfBirth)}
-                    </dd>
-                  </div>
-                  <div className="member-details__item">
-                    <dt>Education</dt>
-                    <dd>
-                      {submissionResult.submitted.education || "Not recorded"}
-                    </dd>
-                  </div>
-                  <div className="member-details__item">
-                    <dt>Profession</dt>
-                    <dd>
-                      {submissionResult.submitted.profession || "Not recorded"}
-                    </dd>
-                  </div>
-                  <div className="member-details__item">
-                    <dt>Marital Status</dt>
-                    <dd>
-                      {submissionResult.submitted.maritalStatus ||
-                        "Not recorded"}
-                    </dd>
-                  </div>
-                  {submissionResult.submitted.maritalStatus === "Married" && (
-                    <div className="member-details__item">
-                      <dt># of Dependents</dt>
-                      <dd>
-                        {submissionResult.submitted.dependentsCount === 10
-                          ? "10+"
-                          : String(
-                              submissionResult.submitted.dependentsCount ?? 0,
-                            )}
-                      </dd>
-                    </div>
-                  )}
-                  <div className="member-details__item">
-                    <dt>Location</dt>
-                    <dd>
-                      {submissionResult.submitted.location || "Not recorded"}
-                    </dd>
-                  </div>
-                  <div className="member-details__item">
-                    <dt>Cell Phone No.</dt>
-                    <dd>
-                      {submissionResult.submitted.cellPhone || "Not recorded"}
-                    </dd>
-                  </div>
-                  <div className="member-details__item submission-grid__full">
-                    <dt>Home Address</dt>
-                    <dd>
-                      {submissionResult.submitted.homeAddress || "Not recorded"}
-                    </dd>
-                  </div>
-                  {submissionResult.submitted.isFatherMember && (
-                    <div className="member-details__item submission-grid__full">
-                      <dt>Father (Jamat Member)</dt>
-                      <dd>
-                        {[
-                          submissionResult.submitted.fatherName,
-                          submissionResult.submitted.fatherMemberNumber,
-                          submissionResult.submitted.isFatherAlive === false
-                            ? submissionResult.submitted.fatherMembershipReplaced
-                              ? "Deceased · Membership # Replaced"
-                              : "Deceased"
-                            : "Alive",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </dd>
-                    </div>
-                  )}
-                  {submissionResult.submitted.isGrandfatherMember && (
-                    <div className="member-details__item submission-grid__full">
-                      <dt>Grandfather (Jamat Member)</dt>
-                      <dd>
-                        {[
-                          submissionResult.submitted.grandfatherName,
-                          submissionResult.submitted.grandfatherMemberNumber,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </dd>
-                    </div>
-                  )}
-                </dl>
-
-                <div className="registration-actions">
+              <>
+                <div className="entry-tabs" role="tablist">
                   <button
-                    className="button button--primary button--full"
-                    onClick={resetForm}
+                    aria-selected={activeTab === "register"}
+                    className={`entry-tab${activeTab === "register" ? " entry-tab--active" : ""}`}
+                    onClick={() => {
+                      setError("");
+                      setNotice("");
+                      setActiveTab("register");
+                    }}
+                    role="tab"
                     type="button"
                   >
-                    Submit another member
+                    Update / Register Details
+                  </button>
+                  <button
+                    aria-selected={activeTab === "sign-in"}
+                    className={`entry-tab${activeTab === "sign-in" ? " entry-tab--active" : ""}`}
+                    onClick={() => {
+                      setError("");
+                      setNotice("");
+                      setActiveTab("sign-in");
+                    }}
+                    role="tab"
+                    type="button"
+                  >
+                    Member Sign In
                   </button>
                 </div>
-              </div>
+
+                {activeTab === "register" ? (
+                  <RegistrationForm
+                    isDemoMode={isDemoView}
+                    onDemoRegister={handleDemoRegistration}
+                    onSuccess={handleRegistrationSuccess}
+                    onSwitchToSignIn={(num) => {
+                      if (num) setSignInNumber(num);
+                      setError("");
+                      setNotice("");
+                      setActiveTab("sign-in");
+                    }}
+                  />
+                ) : (
+                  <form className="form-stack" onSubmit={handleSignIn}>
+                    <div className="auth-card__top">
+                      <span className="eyebrow">MEMBER SIGN IN</span>
+                      <h2>View or edit your profile</h2>
+                      <p>
+                        Sign in with your Membership No. and the password you
+                        created at the end of the member form.
+                      </p>
+                    </div>
+                    <label>
+                      Membership No.
+                      <input
+                        autoComplete="username"
+                        onChange={(e) => setSignInNumber(e.target.value)}
+                        placeholder="e.g. 1234-001-City"
+                        required
+                        value={signInNumber}
+                      />
+                    </label>
+                    <label>
+                      Password
+                      <input
+                        autoComplete="current-password"
+                        onChange={(e) => setSignInPassword(e.target.value)}
+                        placeholder="Enter your password"
+                        required
+                        type="password"
+                        value={signInPassword}
+                      />
+                    </label>
+                    <button
+                      className="button button--primary button--full"
+                      disabled={signInBusy}
+                      type="submit"
+                    >
+                      {signInBusy ? "Signing in…" : "Sign in to view profile"}{" "}
+                      <span aria-hidden="true">→</span>
+                    </button>
+                  </form>
+                )}
+              </>
             )}
           </div>
 

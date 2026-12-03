@@ -23,7 +23,11 @@ export type Member = {
   dependents_count?: number | null;
   home_address?: string | null;
   location?: string | null;
+  residence_city?: string | null;
   is_jamat_member?: boolean | null;
+  is_grandfather_alive?: boolean | null;
+  grandfather_membership_replaced?: boolean | null;
+  grandfather_replaced_member_number?: string | null;
   created_at?: string;
 };
 

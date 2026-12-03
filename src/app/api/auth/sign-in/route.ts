@@ -1,27 +1,42 @@
-import { createServerClient } from "@supabase/ssr";
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
+import { normalizeMemberNumber } from "@/lib/family-tree";
+import {
+  signMemberSessionToken,
+  verifyMemberPassword,
+} from "@/lib/member-auth";
+import {
+  findMemberByNumber,
+  getPrimaryPhone,
+  isMissingTableError,
+  toMemberProfile,
+} from "@/lib/member-profile";
 
 const invalidCredentials = () =>
   NextResponse.json(
-    { error: "The registration number or password is incorrect. Contact the administrator if you need a temporary password." },
+    {
+      error:
+        "Incorrect Membership No. or password. If you have not set a password yet, use the registration form first.",
+    },
     { status: 401 },
   );
 
 export async function POST(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  if (!url || !publishableKey || !serviceRoleKey) {
+  if (!url || !serviceRoleKey) {
     return NextResponse.json(
-      { error: "Member access is not configured yet. Please contact the Jamat administrator." },
+      {
+        error:
+          "Member sign-in is not configured yet. Configure NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.",
+      },
       { status: 503 },
     );
   }
 
-  let memberNumber: string;
-  let password: string;
+  let memberNumber: string | null = null;
+  let password = "";
   try {
     const body: unknown = await request.json();
     if (
@@ -34,80 +49,60 @@ export async function POST(request: NextRequest) {
     ) {
       return invalidCredentials();
     }
-    memberNumber = body.memberNumber.trim().toUpperCase();
+    memberNumber = normalizeMemberNumber(body.memberNumber);
     password = body.password;
   } catch {
     return invalidCredentials();
   }
 
-  if (
-    !memberNumber ||
-    memberNumber.length > 40 ||
-    memberNumber.includes("%") ||
-    memberNumber.includes("_") ||
-    !password ||
-    password.length > 128
-  ) {
+  if (!memberNumber || !password || password.length > 128) {
     return invalidCredentials();
   }
 
-  const adminClient = createClient(url, serviceRoleKey, {
+  const supabase = createClient(url, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  const { data: member, error: memberError } = await adminClient
-    .from("members")
-    .select("id")
-    .ilike("member_number", memberNumber)
-    .maybeSingle();
-
-  if (memberError) {
-    console.error("Could not check the requested member number", memberError.message);
-    return NextResponse.json(
-      { error: "Unable to sign in right now. Please try again." },
-      { status: 500 },
-    );
+  const member = await findMemberByNumber(supabase, memberNumber);
+  if (!member) {
+    return invalidCredentials();
   }
-  if (!member) return invalidCredentials();
 
-  const { data: contact, error: contactError } = await adminClient
-    .from("member_contacts")
-    .select("phone_e164")
+  const { data: cred, error: credErr } = await supabase
+    .from("member_credentials")
+    .select("password_hash")
     .eq("member_id", member.id)
-    .eq("is_primary", true)
     .maybeSingle();
 
-  if (contactError) {
-    console.error("Could not find the primary member contact", contactError.message);
+  if (credErr) {
+    if (isMissingTableError(credErr)) {
+      return NextResponse.json(
+        {
+          error:
+            "Database migration required: run supabase/migrations/20261203010000_member_credentials_and_lineage_status.sql in Supabase SQL Editor.",
+        },
+        { status: 503 },
+      );
+    }
     return NextResponse.json(
       { error: "Unable to sign in right now. Please try again." },
       { status: 500 },
     );
   }
-  if (!contact) return invalidCredentials();
 
-  const response = NextResponse.json({ authenticated: true });
-  const authClient = createServerClient(url, publishableKey, {
-    cookies: {
-      getAll() {
-        return request.cookies.getAll();
-      },
-      setAll(cookiesToSet) {
-        cookiesToSet.forEach(({ name, value }) => {
-          request.cookies.set(name, value);
-        });
-        cookiesToSet.forEach(({ name, value, options }) => {
-          response.cookies.set(name, value, options);
-        });
-      },
-    },
+  if (!cred || !verifyMemberPassword(password, cred.password_hash)) {
+    return invalidCredentials();
+  }
+
+  const primaryPhone = await getPrimaryPhone(supabase, member.id);
+  const token = signMemberSessionToken({
+    memberId: member.id,
+    memberNumber: member.member_number,
   });
 
-  const { error: signInError } = await authClient.auth.signInWithPassword({
-    phone: contact.phone_e164,
-    password,
+  return NextResponse.json({
+    authenticated: true,
+    token,
+    profile: toMemberProfile(member, { primaryPhone }),
   });
-
-  if (signInError) return invalidCredentials();
-  return response;
 }

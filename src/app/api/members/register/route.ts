@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   buildFamilyTreeTableRows,
@@ -9,11 +9,25 @@ import {
   type Member,
   type Relationship,
 } from "@/lib/family-tree";
+import {
+  hashMemberPassword,
+  signMemberSessionToken,
+} from "@/lib/member-auth";
+import {
+  ensureRelationship,
+  findMemberByNumber,
+  insertMemberAdaptive,
+  isMissingColumnError,
+  isMissingTableError,
+  parseDependentsCount,
+  toMemberProfile,
+  updateMemberAdaptive,
+  upsertPrimaryPhone,
+} from "@/lib/member-profile";
 
 type RegisterRequestBody = {
   isSelfMember: boolean;
   selfMemberNumber?: string;
-  membershipNumber?: string;
   givenName: string;
   dateOfBirth?: string;
   familyName: string;
@@ -21,282 +35,25 @@ type RegisterRequestBody = {
   profession?: string;
   maritalStatus?: string;
   dependentsCount?: string | number | null;
-  homeAddress?: string;
+  city?: string;
   location?: string;
+  homeAddress?: string;
   cellPhone?: string;
-  phone?: string;
-  nativePlace?: string;
-  regNo?: string;
-  cardNo?: string;
-  gender?: string;
-  isFatherMember: boolean;
+  isFatherMember?: boolean | null;
   fatherName?: string;
   isFatherAlive?: boolean | null;
   fatherMembershipReplaced?: boolean | null;
+  hasFatherMemberNumber?: boolean | null;
   fatherMemberNumber?: string;
-  isGrandfatherMember: boolean;
+  isGrandfatherMember?: boolean | null;
   grandfatherName?: string;
+  isGrandfatherAlive?: boolean | null;
+  grandfatherMembershipReplaced?: boolean | null;
+  hasGrandfatherMemberNumber?: boolean | null;
   grandfatherMemberNumber?: string;
+  password?: string;
+  confirmPassword?: string;
 };
-
-type MemberInsertFields = {
-  member_number: string | null;
-  given_name: string;
-  family_name: string;
-  gender?: string | null;
-  date_of_birth?: string | null;
-  city?: string | null;
-  family_code?: string | null;
-  reg_no?: string | null;
-  card_no?: string | null;
-  father_name?: string | null;
-  grandfather_name?: string | null;
-  father_member_number?: string | null;
-  grandfather_member_number?: string | null;
-  is_alive?: boolean;
-  replaced_member_number?: string | null;
-  education?: string | null;
-  profession?: string | null;
-  marital_status?: string | null;
-  dependents_count?: number | null;
-  home_address?: string | null;
-  location?: string | null;
-  is_jamat_member?: boolean;
-};
-
-function isMissingColumnError(error: { code?: string; message?: string } | null): boolean {
-  if (!error) return false;
-  return (
-    error.code === "42703" ||
-    error.code === "PGRST204" ||
-    Boolean(error.message?.includes("column"))
-  );
-}
-
-function isNullOrUniqueNumberError(error: { code?: string; message?: string } | null): boolean {
-  if (!error) return false;
-  return error.code === "23502" || error.code === "23505" || error.code === "23514";
-}
-
-function buildUnassignedNumber(seed: string): string {
-  const clean = seed.replace(/[^A-Z0-9]/gi, "").toUpperCase().slice(0, 10) || "MEMBER";
-  const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
-  return `UNASSIGNED-${clean}-${rand}`;
-}
-
-function parseDependentsCount(
-  maritalStatus: string | null,
-  raw: string | number | null | undefined,
-): number | null {
-  if (maritalStatus !== "Married") return null;
-  if (raw === null || raw === undefined || raw === "") return null;
-  if (typeof raw === "number") {
-    return Number.isFinite(raw) ? Math.max(0, Math.min(99, Math.trunc(raw))) : null;
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (trimmed === "10+") return 10;
-  const parsed = Number.parseInt(trimmed, 10);
-  return Number.isFinite(parsed) ? Math.max(0, Math.min(99, parsed)) : null;
-}
-
-async function insertMemberAdaptive(
-  supabase: SupabaseClient,
-  fields: MemberInsertFields,
-): Promise<{ member: Member; extendedSchema: boolean }> {
-  const extendedPayload = { ...fields };
-  const { data, error } = await supabase
-    .from("members")
-    .insert(extendedPayload)
-    .select("*")
-    .single();
-
-  if (!error && data) {
-    return { member: data as Member, extendedSchema: true };
-  }
-
-  if (isMissingColumnError(error)) {
-    const corePayload = {
-      member_number:
-        fields.member_number || buildUnassignedNumber(fields.given_name),
-      given_name: fields.given_name,
-      family_name: fields.family_name,
-      gender: fields.gender ?? null,
-      date_of_birth: fields.date_of_birth ?? null,
-      city: fields.city ?? fields.location ?? null,
-    };
-
-    const retry = await supabase
-      .from("members")
-      .insert(corePayload)
-      .select("*")
-      .single();
-
-    if (retry.error && isNullOrUniqueNumberError(retry.error)) {
-      const retryUnique = await supabase
-        .from("members")
-        .insert({
-          ...corePayload,
-          member_number: buildUnassignedNumber(fields.given_name),
-        })
-        .select("*")
-        .single();
-      if (retryUnique.error || !retryUnique.data) {
-        throw new Error(retryUnique.error?.message || "Failed to insert member.");
-      }
-      return { member: retryUnique.data as Member, extendedSchema: false };
-    }
-
-    if (retry.error || !retry.data) {
-      throw new Error(retry.error?.message || "Failed to insert member.");
-    }
-    return { member: retry.data as Member, extendedSchema: false };
-  }
-
-  if (isNullOrUniqueNumberError(error)) {
-    const retryUnique = await supabase
-      .from("members")
-      .insert({
-        ...extendedPayload,
-        member_number: buildUnassignedNumber(fields.given_name),
-      })
-      .select("*")
-      .single();
-    if (retryUnique.error || !retryUnique.data) {
-      throw new Error(retryUnique.error?.message || "Failed to insert member.");
-    }
-    return { member: retryUnique.data as Member, extendedSchema: true };
-  }
-
-  throw new Error(error?.message || "Failed to insert member.");
-}
-
-async function updateMemberAdaptive(
-  supabase: SupabaseClient,
-  existingMember: Member,
-  extendedFields: Record<string, unknown>,
-  coreFields: Record<string, unknown>,
-): Promise<{ member: Member; extendedSchema: boolean }> {
-  const { data, error } = await supabase
-    .from("members")
-    .update(extendedFields)
-    .eq("id", existingMember.id)
-    .select("*")
-    .single();
-
-  if (!error && data) {
-    return { member: data as Member, extendedSchema: true };
-  }
-
-  if (isMissingColumnError(error)) {
-    const { data: coreData, error: coreError } = await supabase
-      .from("members")
-      .update(coreFields)
-      .eq("id", existingMember.id)
-      .select("*")
-      .single();
-
-    if (coreError || !coreData) {
-      throw new Error(coreError?.message || "Failed to update existing member.");
-    }
-    return { member: coreData as Member, extendedSchema: false };
-  }
-
-  throw new Error(error?.message || "Failed to update existing member.");
-}
-
-function pickBestMemberMatch(rows: Member[]): Member {
-  return (
-    rows.find((item) => item.is_alive !== false && !item.date_of_death) ?? rows[0]
-  );
-}
-
-async function findMemberByNumber(
-  supabase: SupabaseClient,
-  memberNumber: string | null,
-): Promise<Member | null> {
-  if (!memberNumber) return null;
-
-  const { data: exactMatch, error } = await supabase
-    .from("members")
-    .select("*")
-    .ilike("member_number", memberNumber)
-    .limit(5);
-  if (!error && exactMatch && exactMatch.length > 0) {
-    return pickBestMemberMatch(exactMatch as Member[]);
-  }
-
-  const spaceFlexible = memberNumber.replace(/\s+/g, "%");
-  if (spaceFlexible !== memberNumber) {
-    const { data: spaceMatch } = await supabase
-      .from("members")
-      .select("*")
-      .ilike("member_number", spaceFlexible)
-      .limit(5);
-    if (spaceMatch && spaceMatch.length > 0) {
-      return pickBestMemberMatch(spaceMatch as Member[]);
-    }
-  }
-
-  const regCardOnly = memberNumber.match(/^(\d+)-(\d+)$/);
-  if (regCardOnly) {
-    const { data: prefixMatch } = await supabase
-      .from("members")
-      .select("*")
-      .ilike("member_number", `${regCardOnly[1]}-${regCardOnly[2]}-%`)
-      .limit(5);
-    if (prefixMatch && prefixMatch.length > 0) {
-      return pickBestMemberMatch(prefixMatch as Member[]);
-    }
-  }
-
-  return null;
-}
-
-async function ensureRelationship(
-  supabase: SupabaseClient,
-  parentId: string,
-  childId: string,
-  relationshipType: "father" | "mother" | "parent",
-) {
-  if (parentId === childId) return;
-  const { error } = await supabase.from("family_relationships").upsert(
-    {
-      parent_member_id: parentId,
-      child_member_id: childId,
-      relationship_type: relationshipType,
-    },
-    { onConflict: "parent_member_id,child_member_id", ignoreDuplicates: true },
-  );
-  if (error) {
-    console.error("Could not link family relationship:", error.message);
-  }
-}
-
-async function upsertPrimaryPhone(
-  supabase: SupabaseClient,
-  memberId: string,
-  phoneE164: string,
-) {
-  await supabase
-    .from("member_contacts")
-    .update({ is_primary: false })
-    .eq("member_id", memberId)
-    .neq("phone_e164", phoneE164)
-    .eq("is_primary", true);
-
-  const { error } = await supabase.from("member_contacts").upsert(
-    {
-      member_id: memberId,
-      phone_e164: phoneE164,
-      is_primary: true,
-    },
-    { onConflict: "member_id,phone_e164", ignoreDuplicates: false },
-  );
-  if (error) {
-    console.error("Could not upsert member phone contact:", error.message);
-  }
-}
 
 export async function POST(request: NextRequest) {
   let body: RegisterRequestBody;
@@ -309,16 +66,26 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const isSelfMember = Boolean(body.isSelfMember);
+  if (body.isSelfMember !== true) {
+    return NextResponse.json(
+      {
+        error:
+          "Please contact the Bombay Halai Memon Jamat office to obtain your membership number before registering online.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const selfNumber = normalizeMemberNumber(body.selfMemberNumber);
+  if (!selfNumber) {
+    return NextResponse.json(
+      { error: "Enter a valid Membership No." },
+      { status: 400 },
+    );
+  }
+
   const givenName = body.givenName?.trim() ?? "";
   const familyName = body.familyName?.trim() ?? "";
-  const nativePlace = body.nativePlace?.trim() || null;
-  const regNo = body.regNo?.trim() || null;
-  const cardNo = body.cardNo?.trim() || null;
-  const gender =
-    body.gender && ["male", "female", "other"].includes(body.gender)
-      ? body.gender
-      : null;
   const dateOfBirth = body.dateOfBirth?.trim() || null;
   const education = body.education?.trim() || null;
   const profession = body.profession?.trim() || null;
@@ -327,25 +94,33 @@ export async function POST(request: NextRequest) {
     maritalStatus,
     body.dependentsCount,
   );
+  const residenceCity =
+    body.city === "Karachi" || body.city === "Lahore" ? body.city : null;
+  const location =
+    residenceCity === "Karachi" ? body.location?.trim() || null : null;
   const homeAddress = body.homeAddress?.trim() || null;
-  const location = body.location?.trim() || null;
-  const rawPhone = (body.cellPhone ?? body.phone ?? "").trim();
-  const normalizedPhone = normalizePhoneNumber(rawPhone);
+  const normalizedPhone = normalizePhoneNumber(body.cellPhone ?? "");
 
-  if (!givenName || !familyName) {
+  if (
+    !givenName ||
+    !familyName ||
+    !dateOfBirth ||
+    !education ||
+    !profession ||
+    !maritalStatus ||
+    !residenceCity ||
+    !homeAddress ||
+    !normalizedPhone
+  ) {
     return NextResponse.json(
-      { error: "Name of Member and Surname are required." },
+      { error: "Please complete all required member information fields." },
       { status: 400 },
     );
   }
 
-  const selfNumber = isSelfMember
-    ? normalizeMemberNumber(body.selfMemberNumber ?? body.membershipNumber)
-    : null;
-
-  if (isSelfMember && !selfNumber) {
+  if (residenceCity === "Karachi" && !location) {
     return NextResponse.json(
-      { error: "Enter your Jamat Membership No. for Question 1." },
+      { error: "Please select your Karachi area." },
       { status: 400 },
     );
   }
@@ -362,58 +137,133 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const isFatherMember = Boolean(body.isFatherMember);
+  if (typeof body.isFatherMember !== "boolean") {
+    return NextResponse.json(
+      { error: "Please answer whether your father is a member of the Jamat." },
+      { status: 400 },
+    );
+  }
+
+  const isFatherMember = body.isFatherMember;
   const fatherName = body.fatherName?.trim() || null;
-  const fatherMemberNumber = normalizeMemberNumber(body.fatherMemberNumber);
   const isFatherAlive =
     typeof body.isFatherAlive === "boolean" ? body.isFatherAlive : null;
   const fatherMembershipReplaced =
     typeof body.fatherMembershipReplaced === "boolean"
       ? body.fatherMembershipReplaced
       : null;
+  const hasFatherMemberNumber =
+    typeof body.hasFatherMemberNumber === "boolean"
+      ? body.hasFatherMemberNumber
+      : null;
+  const fatherMemberNumber = hasFatherMemberNumber
+    ? normalizeMemberNumber(body.fatherMemberNumber)
+    : null;
 
   if (isFatherMember) {
+    if (!fatherName) {
+      return NextResponse.json(
+        { error: "Enter your Father's Name." },
+        { status: 400 },
+      );
+    }
     if (isFatherAlive === null) {
       return NextResponse.json(
-        { error: "Select whether your father is Alive or Deceased in Question 2." },
+        { error: "Select whether your father is Alive or Deceased." },
         { status: 400 },
       );
     }
     if (isFatherAlive === false && fatherMembershipReplaced === null) {
       return NextResponse.json(
-        {
-          error:
-            "Select whether your father's membership # was replaced in Question 2.",
-        },
+        { error: "Select whether your father's membership # is replaced." },
         { status: 400 },
       );
     }
-    if (!fatherName) {
+    if (hasFatherMemberNumber === null) {
       return NextResponse.json(
-        { error: "Enter your Father's Name in Question 2." },
+        { error: "Select whether you have your father's Membership No." },
         { status: 400 },
       );
     }
-    if (
-      (isFatherAlive || fatherMembershipReplaced === true) &&
-      !fatherMemberNumber
-    ) {
+    if (hasFatherMemberNumber && !fatherMemberNumber) {
       return NextResponse.json(
-        { error: "Enter your father's Membership No. in Question 2." },
+        { error: "Enter a valid Father's Membership No." },
         { status: 400 },
       );
     }
   }
 
-  const isGrandfatherMember = Boolean(body.isGrandfatherMember);
-  const grandfatherName = body.grandfatherName?.trim() || null;
-  const grandfatherMemberNumber = normalizeMemberNumber(
-    body.grandfatherMemberNumber,
-  );
-
-  if (isGrandfatherMember && !grandfatherName) {
+  if (typeof body.isGrandfatherMember !== "boolean") {
     return NextResponse.json(
-      { error: "Enter your Grandfather's Name in Question 3." },
+      {
+        error: "Please answer whether your grandfather is a member of the Jamat.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const isGrandfatherMember = body.isGrandfatherMember;
+  const grandfatherName = body.grandfatherName?.trim() || null;
+  const isGrandfatherAlive =
+    typeof body.isGrandfatherAlive === "boolean"
+      ? body.isGrandfatherAlive
+      : null;
+  const grandfatherMembershipReplaced =
+    typeof body.grandfatherMembershipReplaced === "boolean"
+      ? body.grandfatherMembershipReplaced
+      : null;
+  const hasGrandfatherMemberNumber =
+    typeof body.hasGrandfatherMemberNumber === "boolean"
+      ? body.hasGrandfatherMemberNumber
+      : null;
+  const grandfatherMemberNumber = hasGrandfatherMemberNumber
+    ? normalizeMemberNumber(body.grandfatherMemberNumber)
+    : null;
+
+  if (isGrandfatherMember) {
+    if (!grandfatherName) {
+      return NextResponse.json(
+        { error: "Enter your Grandfather's Name." },
+        { status: 400 },
+      );
+    }
+    if (isGrandfatherAlive === null) {
+      return NextResponse.json(
+        { error: "Select whether your grandfather is Alive or Deceased." },
+        { status: 400 },
+      );
+    }
+    if (isGrandfatherAlive === false && grandfatherMembershipReplaced === null) {
+      return NextResponse.json(
+        { error: "Select whether your grandfather's membership # is replaced." },
+        { status: 400 },
+      );
+    }
+    if (hasGrandfatherMemberNumber === null) {
+      return NextResponse.json(
+        { error: "Select whether you have your grandfather's Membership No." },
+        { status: 400 },
+      );
+    }
+    if (hasGrandfatherMemberNumber && !grandfatherMemberNumber) {
+      return NextResponse.json(
+        { error: "Enter a valid Grandfather's Membership No." },
+        { status: 400 },
+      );
+    }
+  }
+
+  const password = body.password ?? "";
+  const confirmPassword = body.confirmPassword ?? "";
+  if (password.length < 8 || password.length > 128) {
+    return NextResponse.json(
+      { error: "Create a password between 8 and 128 characters." },
+      { status: 400 },
+    );
+  }
+  if (password !== confirmPassword) {
+    return NextResponse.json(
+      { error: "Password and Confirm Password do not match." },
       { status: 400 },
     );
   }
@@ -438,11 +288,57 @@ export async function POST(request: NextRequest) {
   let extendedSchema = true;
 
   try {
+    // Check if self member already exists and already has a password claimed
+    let applicantRecord: Member | null = await findMemberByNumber(
+      supabase,
+      selfNumber,
+    );
+    const matchedExisting = Boolean(applicantRecord);
+
+    if (applicantRecord) {
+      const { data: existingCred, error: credCheckErr } = await supabase
+        .from("member_credentials")
+        .select("member_id")
+        .eq("member_id", applicantRecord.id)
+        .maybeSingle();
+
+      if (credCheckErr) {
+        if (isMissingTableError(credCheckErr)) {
+          return NextResponse.json(
+            {
+              error:
+                "Database migration required: run supabase/migrations/20261203010000_member_credentials_and_lineage_status.sql in Supabase SQL Editor first.",
+            },
+            { status: 503 },
+          );
+        }
+        throw new Error(credCheckErr.message);
+      }
+
+      if (existingCred) {
+        return NextResponse.json(
+          {
+            alreadyClaimed: true,
+            error:
+              "This membership number already has a password set. Please sign in with your Membership No. and password to view or update your details.",
+          },
+          { status: 409 },
+        );
+      }
+    }
+
     // 1. Resolve or create Grandfather (Question 3)
     let grandfatherRecord: Member | null = await findMemberByNumber(
       supabase,
       grandfatherMemberNumber,
     );
+
+    if (grandfatherRecord && isGrandfatherAlive === false) {
+      await supabase
+        .from("members")
+        .update({ is_alive: false })
+        .eq("id", grandfatherRecord.id);
+    }
 
     if (!grandfatherRecord && isGrandfatherMember && grandfatherName) {
       const gfParts = parseMembershipNumberParts(grandfatherMemberNumber);
@@ -451,10 +347,10 @@ export async function POST(request: NextRequest) {
         given_name: grandfatherName,
         family_name: familyName,
         gender: "male",
-        city: gfParts.nativePlace || nativePlace,
+        city: gfParts.nativePlace || null,
         reg_no: gfParts.regNo,
         card_no: gfParts.cardNo,
-        is_alive: true,
+        is_alive: isGrandfatherAlive ?? true,
         is_jamat_member: true,
       });
       grandfatherRecord = gfRes.member;
@@ -481,7 +377,7 @@ export async function POST(request: NextRequest) {
         given_name: fatherName,
         family_name: familyName,
         gender: "male",
-        city: fatherParts.nativePlace || nativePlace,
+        city: fatherParts.nativePlace || null,
         reg_no: fatherParts.regNo,
         card_no: fatherParts.cardNo,
         father_name: grandfatherName,
@@ -502,67 +398,60 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 3. Match existing member (when Q1 = Yes) or create new member record
+    // 3. Update matched member or insert newly allotted member number
     const applicantParts = parseMembershipNumberParts(selfNumber);
-    const effectiveRegNo = regNo || applicantParts.regNo;
-    const effectiveCardNo = cardNo || applicantParts.cardNo;
-    const effectiveCity =
-      nativePlace || applicantParts.nativePlace || location;
-    const replacedNumber =
+    const effectiveRegNo = applicantParts.regNo;
+    const effectiveCardNo = applicantParts.cardNo;
+    const effectiveNativePlace = applicantParts.nativePlace;
+    const replacedFatherNumber =
       isFatherMember &&
       isFatherAlive === false &&
       fatherMembershipReplaced === true
         ? fatherMemberNumber
         : null;
-
-    let applicantRecord: Member | null = null;
-    let matchedExisting = false;
-
-    if (isSelfMember && selfNumber) {
-      applicantRecord = await findMemberByNumber(supabase, selfNumber);
-      matchedExisting = Boolean(applicantRecord);
-    }
+    const replacedGrandfatherNumber =
+      isGrandfatherMember &&
+      isGrandfatherAlive === false &&
+      grandfatherMembershipReplaced === true
+        ? grandfatherMemberNumber
+        : null;
+    const storedLocation =
+      residenceCity === "Lahore" ? "Lahore" : location;
 
     if (applicantRecord) {
       const updateResult = await updateMemberAdaptive(
         supabase,
         applicantRecord,
         {
-          given_name: givenName || applicantRecord.given_name,
-          family_name: familyName || applicantRecord.family_name,
-          date_of_birth: dateOfBirth || applicantRecord.date_of_birth,
-          city: applicantRecord.city || effectiveCity || location,
-          gender: gender ?? applicantRecord.gender,
+          given_name: givenName,
+          family_name: familyName,
+          date_of_birth: dateOfBirth,
+          city: applicantRecord.city || effectiveNativePlace || residenceCity,
           reg_no: effectiveRegNo || applicantRecord.reg_no || null,
           card_no: effectiveCardNo || applicantRecord.card_no || null,
-          father_name: fatherName || applicantRecord.father_name || null,
-          grandfather_name:
-            grandfatherName || applicantRecord.grandfather_name || null,
-          father_member_number:
-            fatherMemberNumber || applicantRecord.father_member_number || null,
-          grandfather_member_number:
-            grandfatherMemberNumber ||
-            applicantRecord.grandfather_member_number ||
-            null,
-          replaced_member_number:
-            replacedNumber || applicantRecord.replaced_member_number || null,
-          education: education ?? applicantRecord.education ?? null,
-          profession: profession ?? applicantRecord.profession ?? null,
-          marital_status: maritalStatus ?? applicantRecord.marital_status ?? null,
+          father_name: fatherName,
+          grandfather_name: grandfatherName,
+          father_member_number: fatherMemberNumber,
+          grandfather_member_number: grandfatherMemberNumber,
+          replaced_member_number: replacedFatherNumber,
+          is_grandfather_alive: isGrandfatherMember ? isGrandfatherAlive : null,
+          grandfather_membership_replaced: Boolean(grandfatherMembershipReplaced),
+          grandfather_replaced_member_number: replacedGrandfatherNumber,
+          education,
+          profession,
+          marital_status: maritalStatus,
           dependents_count:
-            maritalStatus === "Single"
-              ? 0
-              : (dependentsCount ?? applicantRecord.dependents_count ?? null),
-          home_address: homeAddress ?? applicantRecord.home_address ?? null,
-          location: location ?? applicantRecord.location ?? null,
+            maritalStatus === "Single" ? 0 : dependentsCount,
+          home_address: homeAddress,
+          location: storedLocation,
+          residence_city: residenceCity,
           is_jamat_member: true,
         },
         {
-          given_name: givenName || applicantRecord.given_name,
-          family_name: familyName || applicantRecord.family_name,
-          date_of_birth: dateOfBirth || applicantRecord.date_of_birth,
-          city: applicantRecord.city || effectiveCity || location,
-          gender: gender ?? applicantRecord.gender,
+          given_name: givenName,
+          family_name: familyName,
+          date_of_birth: dateOfBirth,
+          city: applicantRecord.city || effectiveNativePlace || residenceCity,
         },
       );
       applicantRecord = updateResult.member;
@@ -572,9 +461,8 @@ export async function POST(request: NextRequest) {
         member_number: selfNumber,
         given_name: givenName,
         family_name: familyName,
-        gender,
         date_of_birth: dateOfBirth,
-        city: effectiveCity,
+        city: effectiveNativePlace || residenceCity,
         reg_no: effectiveRegNo,
         card_no: effectiveCardNo,
         father_name: fatherName,
@@ -582,14 +470,18 @@ export async function POST(request: NextRequest) {
         father_member_number: fatherMemberNumber,
         grandfather_member_number: grandfatherMemberNumber,
         is_alive: true,
-        replaced_member_number: replacedNumber,
+        replaced_member_number: replacedFatherNumber,
+        is_grandfather_alive: isGrandfatherMember ? isGrandfatherAlive : null,
+        grandfather_membership_replaced: Boolean(grandfatherMembershipReplaced),
+        grandfather_replaced_member_number: replacedGrandfatherNumber,
         education,
         profession,
         marital_status: maritalStatus,
         dependents_count: maritalStatus === "Single" ? 0 : dependentsCount,
         home_address: homeAddress,
-        location,
-        is_jamat_member: isSelfMember,
+        location: storedLocation,
+        residence_city: residenceCity,
+        is_jamat_member: true,
       });
       applicantRecord = applicantRes.member;
       extendedSchema = extendedSchema && applicantRes.extendedSchema;
@@ -608,6 +500,32 @@ export async function POST(request: NextRequest) {
       await upsertPrimaryPhone(supabase, applicantRecord.id, normalizedPhone);
     }
 
+    // 4. Save member password hash securely in member_credentials
+    const passwordHash = hashMemberPassword(password);
+    const { error: credInsertErr } = await supabase
+      .from("member_credentials")
+      .upsert(
+        {
+          member_id: applicantRecord.id,
+          password_hash: passwordHash,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "member_id" },
+      );
+
+    if (credInsertErr) {
+      if (isMissingTableError(credInsertErr)) {
+        return NextResponse.json(
+          {
+            error:
+              "Member profile saved, but database migration 20261203010000_member_credentials_and_lineage_status.sql is required in Supabase SQL Editor to store your password.",
+          },
+          { status: 503 },
+        );
+      }
+      throw new Error(credInsertErr.message);
+    }
+
     // Best-effort log into registration_requests if extended schema exists
     if (extendedSchema) {
       const { error: reqErr } = await supabase
@@ -619,23 +537,26 @@ export async function POST(request: NextRequest) {
           grandfather_member_number: grandfatherMemberNumber,
           father_name: fatherName,
           grandfather_name: grandfatherName,
-          is_self_member: isSelfMember,
+          is_self_member: true,
           is_father_member: isFatherMember,
           is_father_alive: isFatherAlive,
           father_membership_replaced: Boolean(fatherMembershipReplaced),
           is_grandfather_member: isGrandfatherMember,
+          is_grandfather_alive: isGrandfatherAlive,
+          grandfather_membership_replaced: Boolean(grandfatherMembershipReplaced),
           reg_no: effectiveRegNo,
           card_no: effectiveCardNo,
           membership_number: selfNumber,
           date_of_birth: dateOfBirth,
-          city: effectiveCity,
+          city: effectiveNativePlace || residenceCity,
+          residence_city: residenceCity,
           applicant_phone_e164: normalizedPhone,
           education,
           profession,
           marital_status: maritalStatus,
           dependents_count: maritalStatus === "Single" ? 0 : dependentsCount,
           home_address: homeAddress,
-          location,
+          location: storedLocation,
           status: "approved",
           created_member_id: applicantRecord.id,
         });
@@ -644,7 +565,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Best-effort family_code recalculation in DB for future Phase 2 directory
+    // Best-effort family_code maintenance
     if (extendedSchema) {
       const allRelationships: Relationship[] = [];
       const pageSize = 1000;
@@ -687,42 +608,31 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Privacy-safe response: return ONLY what the submitter entered plus
-    // whether their Membership No. matched an existing record. Never return
-    // other members' records or unsubmitted DB fields.
+    const token = signMemberSessionToken({
+      memberId: applicantRecord.id,
+      memberNumber: applicantRecord.member_number,
+    });
+
+    const profile = toMemberProfile(applicantRecord, {
+      primaryPhone: normalizedPhone,
+      isFatherAlive,
+      isFatherMember,
+      isGrandfatherMember,
+    });
+
     return NextResponse.json({
       mode: "supabase",
       matchedExisting,
       extendedSchema,
-      submitted: {
-        isSelfMember,
-        memberNumber: selfNumber,
-        givenName,
-        familyName,
-        dateOfBirth,
-        education,
-        profession,
-        maritalStatus,
-        dependentsCount: maritalStatus === "Single" ? 0 : dependentsCount,
-        homeAddress,
-        location,
-        cellPhone: normalizedPhone,
-        isFatherMember,
-        fatherName,
-        isFatherAlive,
-        fatherMembershipReplaced,
-        fatherMemberNumber,
-        isGrandfatherMember,
-        grandfatherName,
-        grandfatherMemberNumber,
-      },
+      token,
+      profile,
     });
   } catch (registerError) {
     const message =
       registerError instanceof Error
         ? registerError.message
         : "Unable to save member record.";
-    console.error("Phase 1 member submission failed:", message);
+    console.error("Member registration/update failed:", message);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

@@ -263,3 +263,75 @@ test("normalizePhoneNumber normalizes Pakistani mobile formats and E.164 values"
   assert.equal(normalizePhoneNumber("   "), null);
   assert.equal(normalizePhoneNumber(null), null);
 });
+
+test("hashMemberPassword and verifyMemberPassword validate passwords securely", async () => {
+  const { hashMemberPassword, verifyMemberPassword } = await import("./member-auth");
+  const hash = hashMemberPassword("JamatSecure#2026");
+  assert.ok(hash.startsWith("scrypt$"));
+  assert.equal(verifyMemberPassword("JamatSecure#2026", hash), true);
+  assert.equal(verifyMemberPassword("WrongPassword", hash), false);
+  assert.equal(verifyMemberPassword("JamatSecure#2026", "invalid-hash"), false);
+});
+
+test("signMemberSessionToken and verifyMemberSessionToken authenticate valid tokens and reject tampering", async () => {
+  const { signMemberSessionToken, verifyMemberSessionToken } = await import("./member-auth");
+  const token = signMemberSessionToken({
+    memberId: "mem-123",
+    memberNumber: "1234-001-City",
+  });
+  const payload = verifyMemberSessionToken(token);
+  assert.equal(payload?.memberId, "mem-123");
+  assert.equal(payload?.memberNumber, "1234-001-City");
+
+  const tampered = `${token.slice(0, -2)}xx`;
+  assert.equal(verifyMemberSessionToken(tampered), null);
+  assert.equal(verifyMemberSessionToken("not.a.valid.token"), null);
+  assert.equal(verifyMemberSessionToken(null), null);
+});
+
+test("parseDependentsCount and toMemberProfile normalize city, Karachi area, and grandfather status", async () => {
+  const { parseDependentsCount, toMemberProfile } = await import("./member-profile");
+  assert.equal(parseDependentsCount("Single", "3"), null);
+  assert.equal(parseDependentsCount("Married", "10+"), 10);
+  assert.equal(parseDependentsCount("Married", "4"), 4);
+
+  const karachiProfile = toMemberProfile({
+    id: "m1",
+    member_number: "UNASSIGNED-TEST-1234",
+    given_name: "Ahmed",
+    family_name: "Ali",
+    gender: "male",
+    date_of_birth: "1990-01-01",
+    date_of_death: null,
+    city: "Karachi",
+    residence_city: "Karachi",
+    location: "Clifton",
+    marital_status: "Married",
+    dependents_count: 2,
+    grandfather_name: "Hasan Raza",
+    is_grandfather_alive: false,
+    grandfather_membership_replaced: true,
+    grandfather_member_number: "1001-002-City",
+  });
+  assert.equal(karachiProfile.memberNumber, null);
+  assert.equal(karachiProfile.city, "Karachi");
+  assert.equal(karachiProfile.location, "Clifton");
+  assert.equal(karachiProfile.isGrandfatherAlive, false);
+  assert.equal(karachiProfile.grandfatherMembershipReplaced, true);
+
+  const lahoreProfile = toMemberProfile({
+    id: "m2",
+    member_number: "1234-002-City",
+    given_name: "Bilal",
+    family_name: "Tariq",
+    gender: "male",
+    date_of_birth: null,
+    date_of_death: null,
+    city: "Lahore",
+    residence_city: "Lahore",
+    location: "Clifton",
+  });
+  assert.equal(lahoreProfile.city, "Lahore");
+  assert.equal(lahoreProfile.location, null);
+});
+
