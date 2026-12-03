@@ -16,7 +16,7 @@ export async function GET(request: NextRequest) {
   const rawQuery = request.nextUrl.searchParams.get("q") ?? "";
   const cleaned = rawQuery.trim().replace(/[%_]/g, "");
 
-  if (cleaned.length < 2 || cleaned.length > 40) {
+  if (cleaned.length < 1 || cleaned.length > 40) {
     return NextResponse.json({ results: [] });
   }
 
@@ -27,9 +27,11 @@ export async function GET(request: NextRequest) {
         (m) =>
           m.member_number &&
           !isPlaceholderMemberNumber(m.member_number) &&
-          m.member_number.toLowerCase().includes(qLower),
+          m.member_number.toLowerCase().startsWith(qLower),
       )
-      .slice(0, 10)
+      .sort((a, b) =>
+        (a.member_number ?? "").localeCompare(b.member_number ?? ""),
+      )
       .map((m) => ({
         id: m.id,
         memberNumber: m.member_number!,
@@ -54,51 +56,29 @@ export async function GET(request: NextRequest) {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  const { data: prefixMatches, error: prefixErr } = await supabase
-    .from("members")
-    .select("id, member_number, given_name, family_name, city")
-    .ilike("member_number", `${cleaned}%`)
-    .not("member_number", "ilike", "UNASSIGNED-%")
-    .order("member_number", { ascending: true })
-    .limit(10);
+  const PAGE_SIZE = 1000;
+  const MAX_RESULTS = 10000;
+  const results: MemberSearchItem[] = [];
 
-  if (prefixErr) {
-    return NextResponse.json({ results: [] }, { status: 500 });
-  }
-
-  const combined = new Map<string, MemberSearchItem>();
-  for (const row of prefixMatches ?? []) {
-    if (!row.member_number || isPlaceholderMemberNumber(row.member_number)) {
-      continue;
-    }
-    combined.set(row.id, {
-      id: row.id,
-      memberNumber: row.member_number,
-      givenName: row.given_name ?? "",
-      familyName: row.family_name ?? "",
-      city: row.city ?? null,
-      hasPassword: false,
-    });
-  }
-
-  if (combined.size < 10) {
-    const { data: containsMatches } = await supabase
+  for (let offset = 0; offset < MAX_RESULTS; offset += PAGE_SIZE) {
+    const { data: batch, error: batchErr } = await supabase
       .from("members")
       .select("id, member_number, given_name, family_name, city")
-      .ilike("member_number", `%${cleaned}%`)
+      .ilike("member_number", `${cleaned}%`)
       .not("member_number", "ilike", "UNASSIGNED-%")
       .order("member_number", { ascending: true })
-      .limit(10);
+      .range(offset, offset + PAGE_SIZE - 1);
 
-    for (const row of containsMatches ?? []) {
-      if (
-        combined.has(row.id) ||
-        !row.member_number ||
-        isPlaceholderMemberNumber(row.member_number)
-      ) {
+    if (batchErr) {
+      return NextResponse.json({ results: [] }, { status: 500 });
+    }
+
+    const rows = batch ?? [];
+    for (const row of rows) {
+      if (!row.member_number || isPlaceholderMemberNumber(row.member_number)) {
         continue;
       }
-      combined.set(row.id, {
+      results.push({
         id: row.id,
         memberNumber: row.member_number,
         givenName: row.given_name ?? "",
@@ -106,22 +86,30 @@ export async function GET(request: NextRequest) {
         city: row.city ?? null,
         hasPassword: false,
       });
-      if (combined.size >= 10) break;
+    }
+
+    if (rows.length < PAGE_SIZE) {
+      break;
     }
   }
 
-  const results = [...combined.values()];
-
   if (results.length > 0 && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    const { data: credRows, error: credErr } = await supabase
-      .from("member_credentials")
-      .select("member_id")
-      .in(
-        "member_id",
-        results.map((r) => r.id),
-      );
-    if (!credErr && credRows) {
-      const claimedSet = new Set(credRows.map((c) => c.member_id));
+    const claimedSet = new Set<string>();
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < results.length; i += CHUNK_SIZE) {
+      const chunkIds = results.slice(i, i + CHUNK_SIZE).map((r) => r.id);
+      const { data: credRows, error: credErr } = await supabase
+        .from("member_credentials")
+        .select("member_id")
+        .in("member_id", chunkIds);
+      if (credErr) {
+        break;
+      }
+      for (const c of credRows ?? []) {
+        claimedSet.add(c.member_id);
+      }
+    }
+    if (claimedSet.size > 0) {
       for (const item of results) {
         item.hasPassword = claimedSet.has(item.id);
       }

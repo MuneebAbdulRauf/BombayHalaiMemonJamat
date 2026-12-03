@@ -39,10 +39,12 @@ export function MembershipSearchInput({
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const [results, setResults] = useState<MembershipSuggestion[]>([]);
+  const [visibleLimit, setVisibleLimit] = useState(100);
   const [searching, setSearching] = useState(false);
   const [open, setOpen] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const skipNextSearchRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     function handleOutside(event: MouseEvent) {
@@ -64,13 +66,16 @@ export function MembershipSearchInput({
     }
 
     const query = value.trim();
-    if (query.length < 2) {
+    if (query.length < 1) {
       return;
     }
 
     let active = true;
     const timer = window.setTimeout(async () => {
       if (!active) return;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
       setSearching(true);
       try {
         if (isDemoMode) {
@@ -80,9 +85,11 @@ export function MembershipSearchInput({
               (m) =>
                 m.member_number &&
                 !isPlaceholderMemberNumber(m.member_number) &&
-                m.member_number.toLowerCase().includes(qLower),
+                m.member_number.toLowerCase().startsWith(qLower),
             )
-            .slice(0, 10)
+            .sort((a, b) =>
+              (a.member_number ?? "").localeCompare(b.member_number ?? ""),
+            )
             .map((m) => ({
               id: m.id,
               memberNumber: m.member_number!,
@@ -93,6 +100,7 @@ export function MembershipSearchInput({
             }));
           if (!active) return;
           setResults(demoMatches);
+          setVisibleLimit(100);
           setHasSearched(true);
           setOpen(true);
           return;
@@ -100,6 +108,7 @@ export function MembershipSearchInput({
 
         const res = await fetch(
           `/api/members/search?q=${encodeURIComponent(query)}`,
+          { signal: controller.signal },
         );
         if (!active) return;
         if (res.ok) {
@@ -107,10 +116,12 @@ export function MembershipSearchInput({
             results?: MembershipSuggestion[];
           };
           setResults(Array.isArray(data.results) ? data.results : []);
+          setVisibleLimit(100);
           setHasSearched(true);
           setOpen(true);
         }
-      } catch {
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
         // Keep manual entry available even if search fails
       } finally {
         if (active) setSearching(false);
@@ -120,6 +131,7 @@ export function MembershipSearchInput({
     return () => {
       active = false;
       window.clearTimeout(timer);
+      abortRef.current?.abort();
     };
   }, [value, isDemoMode]);
 
@@ -142,14 +154,14 @@ export function MembershipSearchInput({
         onChange={(e) => {
           const next = e.target.value;
           onChange(next);
-          if (next.trim().length < 2) {
+          if (next.trim().length < 1) {
             setResults([]);
             setHasSearched(false);
             setOpen(false);
           }
         }}
         onFocus={() => {
-          if (value.trim().length >= 2 && (results.length > 0 || hasSearched)) {
+          if (value.trim().length >= 1 && (results.length > 0 || hasSearched)) {
             setOpen(true);
           }
         }}
@@ -168,37 +180,71 @@ export function MembershipSearchInput({
         <div
           className="member-search-dropdown"
           id={`${inputId}-listbox`}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (
+              visibleLimit < results.length &&
+              el.scrollTop + el.clientHeight >= el.scrollHeight - 80
+            ) {
+              setVisibleLimit((prev) => Math.min(results.length, prev + 100));
+            }
+          }}
           role="listbox"
         >
           {searching ? (
             <div className="member-search-empty">Searching directory…</div>
           ) : results.length > 0 ? (
-            results.map((item) => (
-              <button
-                className="member-search-option"
-                key={item.id}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  handleSelect(item);
-                }}
-                role="option"
-                aria-selected={value.trim().toUpperCase() === item.memberNumber.toUpperCase()}
-                type="button"
-              >
-                <span className="member-search-option__main">
-                  <strong>{item.memberNumber}</strong>
-                  <span>
-                    {[item.givenName, item.familyName].filter(Boolean).join(" ")}
-                    {item.city ? ` · ${item.city}` : ""}
+            <>
+              <div className="member-search-count">
+                {results.length}{" "}
+                {results.length === 1 ? "member found" : "members found"}
+              </div>
+              {results.slice(0, visibleLimit).map((item) => (
+                <button
+                  aria-selected={
+                    value.trim().toUpperCase() ===
+                    item.memberNumber.toUpperCase()
+                  }
+                  className="member-search-option"
+                  key={item.id}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handleSelect(item);
+                  }}
+                  role="option"
+                  type="button"
+                >
+                  <span className="member-search-option__main">
+                    <strong>{item.memberNumber}</strong>
+                    <span>
+                      {[item.givenName, item.familyName]
+                        .filter(Boolean)
+                        .join(" ")}
+                      {item.city ? ` · ${item.city}` : ""}
+                    </span>
                   </span>
-                </span>
-                {item.hasPassword && (
-                  <span className="member-search-option__tag">
-                    Password set
-                  </span>
-                )}
-              </button>
-            ))
+                  {item.hasPassword && (
+                    <span className="member-search-option__tag">
+                      Password set
+                    </span>
+                  )}
+                </button>
+              ))}
+              {visibleLimit < results.length && (
+                <button
+                  className="member-search-more"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setVisibleLimit((prev) =>
+                      Math.min(results.length, prev + 200),
+                    );
+                  }}
+                  type="button"
+                >
+                  Show more ({results.length - visibleLimit} remaining)
+                </button>
+              )}
+            </>
           ) : (
             <div className="member-search-empty">
               No existing record found for &ldquo;{value.trim()}&rdquo;. If you
