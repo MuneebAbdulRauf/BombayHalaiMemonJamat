@@ -67,8 +67,8 @@ export function RegistrationForm({
   onDemoRegister,
   onSwitchToSignIn,
 }: RegistrationFormProps) {
-  // Question 1: Are you a member of the Jamat?
-  const [isSelfMember, setIsSelfMember] = useState<boolean>(true);
+  // Question 1: Are you a member of the Jamat? (unselected on initial load)
+  const [isSelfMember, setIsSelfMember] = useState<boolean | null>(null);
   const [selfMemberNumber, setSelfMemberNumber] = useState("");
   const [claimedNoticeNumber, setClaimedNoticeNumber] = useState<string | null>(
     null,
@@ -445,8 +445,8 @@ export function RegistrationForm({
         <legend>1. Are you a member of the Jamat?</legend>
         <div className="choice-row">
           <button
-            aria-pressed={isSelfMember}
-            className={`choice-pill${isSelfMember ? " choice-pill--active" : ""}`}
+            aria-pressed={isSelfMember === true}
+            className={`choice-pill${isSelfMember === true ? " choice-pill--active" : ""}`}
             onClick={() => {
               setIsSelfMember(true);
               setError("");
@@ -456,8 +456,8 @@ export function RegistrationForm({
             Yes
           </button>
           <button
-            aria-pressed={!isSelfMember}
-            className={`choice-pill${!isSelfMember ? " choice-pill--active" : ""}`}
+            aria-pressed={isSelfMember === false}
+            className={`choice-pill${isSelfMember === false ? " choice-pill--active" : ""}`}
             onClick={() => {
               setIsSelfMember(false);
               setError("");
@@ -468,7 +468,7 @@ export function RegistrationForm({
           </button>
         </div>
 
-        {!isSelfMember ? (
+        {isSelfMember === false && (
           <div className="contact-jamat-box" role="status">
             <strong>Please contact Jamat</strong>
             <p>
@@ -477,7 +477,9 @@ export function RegistrationForm({
               to obtain your membership number before completing this form.
             </p>
           </div>
-        ) : (
+        )}
+
+        {isSelfMember === true && (
           <div className="question-window">
             <div className="registration-grid">
               <div className="field-group registration-field--full">
@@ -741,7 +743,7 @@ export function RegistrationForm({
         )}
       </fieldset>
 
-      {isSelfMember && (
+      {isSelfMember === true && (
         <>
           {/* Question 2: Father */}
           <fieldset className="question-box">
